@@ -319,6 +319,18 @@ const AFO_PVP = {
     // Found targets — reset cleanup counter so a future emptying gets a fresh budget.
     PVP._cleanupPasses = 0;
 
+    // Server-side PvP rate limit: attack requests closer than ~250ms to the
+    // previous ACCEPTED attack are silently dropped (only a:24 comes back, no a:7).
+    // Measured on s20 (client 2.9.1): request→request 239-248ms = 0/14 accepted,
+    // 261-277ms = 15/15. Without this gate ~25% of clicks were wasted, each costing
+    // a fallback wait plus a bogus "no progress" retry tick. Gate sits before the
+    // progress bookkeeping so waiting here never counts as a failed attempt.
+    const sinceAccepted = performance.now() - (PVP._lastAcceptedAttackT || 0);
+    if (sinceAccepted < this.ATTACK_MIN_INTERVAL_MS) {
+      window.setTimeout(() => this.attackLoop(), Math.ceil(this.ATTACK_MIN_INTERVAL_MS - sinceAccepted));
+      return;
+    }
+
     // Check if we're making progress (enemy count decreased)
     if (PVP.lastEnemyCount === enemyCount) {
       PVP.attackRetries++;
@@ -360,6 +372,7 @@ const AFO_PVP = {
     PVP._lastAttackTarget = parseInt($btn.attr('data-char_id'), 10) || null;
     PVP._awaitingFight = true;
     PVP._myClicksThisCycle = (PVP._myClicksThisCycle || 0) + 1;
+    PVP._lastAttackSentT = performance.now();
     $btn.click();
 
     const attackDelay = this.getAttackDelay();
@@ -546,6 +559,10 @@ const AFO_PVP = {
   //   - TURN: 250ms when the new direction differs from the previous emit.
   //   - SAME: scales with the speed slider (60-250ms) so it actually does
   //     something — was the bug user reported after the first fix.
+  // Min gap between attack requests (server drops anything under ~250ms after the
+  // last accepted one). 265 = measured threshold + margin for network jitter.
+  ATTACK_MIN_INTERVAL_MS: 265,
+
   MOVE_COOLDOWN_TURN_MS: 250,
   MOVE_COOLDOWN_SAME_BASE_MS: 250,
   MOVE_COOLDOWN_SAME_MIN_MS: 60,
@@ -783,6 +800,8 @@ const AFO_PVP = {
       if (res.a === 7 && !res.game_progress) {
         PVP._awaitingFight = false;
         PVP._lastFightRes = res;
+        // Server accepted our attack — its rate-limit window starts at our send time.
+        if (PVP._lastAttackSentT) PVP._lastAcceptedAttackT = PVP._lastAttackSentT;
       }
     });
     console.log('[AFO_PVP] gr listener bound (event-driven attack)');

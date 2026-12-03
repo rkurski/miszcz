@@ -1563,6 +1563,18 @@ const AFO_PVP = {
     // Found targets — reset cleanup counter so a future emptying gets a fresh budget.
     PVP._cleanupPasses = 0;
 
+    // Server-side PvP rate limit: attack requests closer than ~250ms to the
+    // previous ACCEPTED attack are silently dropped (only a:24 comes back, no a:7).
+    // Measured on s20 (client 2.9.1): request→request 239-248ms = 0/14 accepted,
+    // 261-277ms = 15/15. Without this gate ~25% of clicks were wasted, each costing
+    // a fallback wait plus a bogus "no progress" retry tick. Gate sits before the
+    // progress bookkeeping so waiting here never counts as a failed attempt.
+    const sinceAccepted = performance.now() - (PVP._lastAcceptedAttackT || 0);
+    if (sinceAccepted < this.ATTACK_MIN_INTERVAL_MS) {
+      window.setTimeout(() => this.attackLoop(), Math.ceil(this.ATTACK_MIN_INTERVAL_MS - sinceAccepted));
+      return;
+    }
+
     // Check if we're making progress (enemy count decreased)
     if (PVP.lastEnemyCount === enemyCount) {
       PVP.attackRetries++;
@@ -1604,6 +1616,7 @@ const AFO_PVP = {
     PVP._lastAttackTarget = parseInt($btn.attr('data-char_id'), 10) || null;
     PVP._awaitingFight = true;
     PVP._myClicksThisCycle = (PVP._myClicksThisCycle || 0) + 1;
+    PVP._lastAttackSentT = performance.now();
     $btn.click();
 
     const attackDelay = this.getAttackDelay();
@@ -1790,6 +1803,10 @@ const AFO_PVP = {
   //   - TURN: 250ms when the new direction differs from the previous emit.
   //   - SAME: scales with the speed slider (60-250ms) so it actually does
   //     something — was the bug user reported after the first fix.
+  // Min gap between attack requests (server drops anything under ~250ms after the
+  // last accepted one). 265 = measured threshold + margin for network jitter.
+  ATTACK_MIN_INTERVAL_MS: 265,
+
   MOVE_COOLDOWN_TURN_MS: 250,
   MOVE_COOLDOWN_SAME_BASE_MS: 250,
   MOVE_COOLDOWN_SAME_MIN_MS: 60,
@@ -2027,6 +2044,8 @@ const AFO_PVP = {
       if (res.a === 7 && !res.game_progress) {
         PVP._awaitingFight = false;
         PVP._lastFightRes = res;
+        // Server accepted our attack — its rate-limit window starts at our send time.
+        if (PVP._lastAttackSentT) PVP._lastAcceptedAttackT = PVP._lastAttackSentT;
       }
     });
     console.log('[AFO_PVP] gr listener bound (event-driven attack)');
@@ -3397,6 +3416,12 @@ const AFO_LPVM = {
     $('#lpvm_Panel .lpvm_lpvm').click(() => {
       console.log('[AFO_LPVM:click]', { Stop: LPVM.Stop });
       if (LPVM.Stop) {
+        // Manual start: the panel is the source of truth for the limit.
+        // Daily quests / Activities run LPVM programmatically and leave behind
+        // limit=true + limit2=100 or 1 + pvm_killed=0 without touching the UI,
+        // so a later manual run used to follow invisible settings (limit
+        // silently off = endless run, or limit2=1 = stop after one list).
+        this.syncLimitFromUI();
         $(".lpvm_lpvm .lpvm_status").removeClass("red").addClass("green").html("On");
         LPVM.Stop = false;
         LPVM._startCallCount = 0; // reset diagnostic counter for new ON cycle
@@ -3437,18 +3462,35 @@ const AFO_LPVM = {
       });
     });
 
-    // Limit toggle
+    // Limit toggle — flip what the user SEES, not the (possibly stale) state,
+    // and always write both state and UI explicitly so they can't drift.
     $('#lpvm_Panel .lpvm_limit').click(() => {
-      LPVM.limit = !LPVM.limit;
-      $(".lpvm_limit .lpvm_status").toggleClass("green red").html(LPVM.limit ? "On" : "Off");
+      const wasOn = $(".lpvm_limit .lpvm_status").hasClass("green");
+      LPVM.limit = !wasOn;
+      $(".lpvm_limit .lpvm_status")
+        .removeClass("green red").addClass(LPVM.limit ? "green" : "red")
+        .html(LPVM.limit ? "On" : "Off");
     });
 
-    // Limit value from input
-    $("#lpvm_Panel input[name=lpvm_capt]").on('change', function () {
-      LPVM.limit2 = parseInt($(this).val()) || 60;
+    // Limit value from input — 'input' applies while typing (also while LPVM
+    // is already running), 'change' covers paste/spinner/blur.
+    $("#lpvm_Panel input[name=lpvm_capt]").on('input change', function () {
+      const v = parseInt($(this).val());
+      if (v > 0) LPVM.limit2 = v;
     });
 
     console.log('[AFO_LPVM] Handlers bound');
+  },
+
+  /** Copy limit on/off + limit value from the panel into LPVM state. */
+  syncLimitFromUI() {
+    const $status = $(".lpvm_limit .lpvm_status");
+    if ($status.length) LPVM.limit = $status.hasClass("green");
+    const v = parseInt($("#lpvm_Panel input[name=lpvm_capt]").val());
+    LPVM.limit2 = v > 0 ? v : 60;
+    // Counter may have been zeroed by Daily/Activities without a UI refresh.
+    this.UpdateKilledCounter(LPVM.pvm_killed);
+    console.log('[AFO_LPVM] Limit from panel:', LPVM.limit ? ('ON, ' + LPVM.pvm_killed + '/' + LPVM.limit2) : 'OFF');
   }
 };
 

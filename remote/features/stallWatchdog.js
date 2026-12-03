@@ -284,7 +284,9 @@
     }
 
     try {
-      if (GAME.char_id > 0 && typeof AFO_STATE_MANAGER !== 'undefined' &&
+      // No GAME.char_id > 0 check: client 2.9.x zeroes it on socket loss, which is
+      // exactly when we get here. save() falls back to the remembered identity.
+      if (typeof AFO_STATE_MANAGER !== 'undefined' &&
           (typeof AFO_STATE_MANAGER.modulesPresent !== 'function' || AFO_STATE_MANAGER.modulesPresent())) {
         await AFO_STATE_MANAGER.save();
       }
@@ -312,6 +314,9 @@
     if (typeof GAME === 'undefined') return;
     if (!W.hooked && GAME.socket) hookSocket();
     if (W.recovering) return;
+    // F5 / redirect in progress: the game's beforeunload tears the socket down and
+    // shows the terminal notice - not a hang (flag set in reconnect.js).
+    if (window.__afoUnloading) return;
     if (typeof AFO_RECONNECT !== 'undefined' && AFO_RECONNECT.isProcessing) return;
 
     const now = Date.now();
