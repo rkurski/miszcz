@@ -49,6 +49,38 @@ const AFO_RECONNECT = {
   currentServer: null,
   tabPin: null,
 
+  // Last identity seen while logged in: {server, charId, login, at}.
+  // Game client 2.9.x zeroes GAME.char_id/pid synchronously on every socket
+  // loss (also inside its own beforeunload), so every disconnect/unload path
+  // must use this instead of live GAME values.
+  _identity: null,
+
+  /** Live identity while logged in, otherwise the remembered one (or null). */
+  getIdentity() {
+    if (typeof GAME !== 'undefined' && GAME.server && GAME.char_id > 0) {
+      return { server: GAME.server, charId: GAME.char_id, login: GAME.login || null, at: Date.now() };
+    }
+    return this._identity;
+  },
+
+  /**
+   * Called from the monitor tick. Remember who we are while logged in; forget
+   * it only on a deliberate character change (char_id gone while the link is
+   * healthy and no link event happened recently).
+   */
+  _trackIdentity(linkDown, now) {
+    if (typeof GAME === 'undefined') return;
+    if (GAME.server && GAME.char_id > 0) {
+      this._identity = { server: GAME.server, charId: GAME.char_id, login: GAME.login || null, at: now };
+      return;
+    }
+    const recentLink = this._lastLinkEventAt && (now - this._lastLinkEventAt) < 120000;
+    if (this._identity && !linkDown && !recentLink && GAME.pid > 0) {
+      console.log('[AFO_RECONNECT] Character deselected manually - forgetting identity', this._identity.charId);
+      this._identity = null;
+    }
+  },
+
   // ============================================
   // TAB PIN - which server THIS window belongs to
   // ============================================
@@ -574,9 +606,14 @@ const AFO_RECONNECT = {
         return;
       }
 
-      if (!this.savedStateToRestore) {
-        console.log('[AFO_RECONNECT] On character select, no saved state - skipping auto-select');
+      if (!this.savedStateToRestore && !this.targetCharId) {
+        console.log('[AFO_RECONNECT] On character select, no saved state and no target char - skipping auto-select');
         return;
+      }
+      if (!this.savedStateToRestore) {
+        // Still put the character back in game - an AFK bot parked on character
+        // select is useless. restoreState() below is a no-op without a state.
+        console.log('[AFO_RECONNECT] On character select, no saved state - selecting char ' + this.targetCharId + ' anyway');
       }
 
       if (this.currentServer !== this.targetServer) {
@@ -677,6 +714,9 @@ const AFO_RECONNECT = {
     // Store interval ID to allow cleanup
     this.monitorIntervalId = setInterval(() => {
       if (this.isProcessing) return;
+      // Page is going away (F5 / our own redirect): the game already tore the
+      // socket down in its beforeunload - that is not a disconnect to handle.
+      if (window.__afoUnloading) return;
 
       // Keep the pin cookie alive during long sessions (window.name never
       // expires, the cookie does - and the cookie is what survives a tab that
@@ -740,6 +780,7 @@ const AFO_RECONNECT = {
 
         const notice = document.getElementById('connection_notice');
         if (linkDown || notice) this._lastLinkEventAt = now;
+        this._trackIdentity(linkDown, now);
 
         // Terminal notice only - the retrying one also has an "Odśwież / Reload" button
         if (notice && /Połączenie zakończone|zalogować się ponownie/i.test(notice.textContent || '')) {
@@ -782,8 +823,14 @@ const AFO_RECONNECT = {
     if (!this._beforeUnloadBound) {
       this._beforeUnloadBound = true;
       window.addEventListener('beforeunload', () => {
+        window.__afoUnloading = true;
+        // If the navigation got cancelled we're still alive in 10s - re-arm detectors.
+        setTimeout(() => { window.__afoUnloading = false; }, 10000);
         if (!this.isServerPage) return;
-        if (typeof GAME === 'undefined' || !GAME.server || !GAME.char_id) return;
+        // NOT GAME.char_id: the game's own beforeunload (registered earlier) has
+        // already disconnected the socket and zeroed char_id/pid by now.
+        const id = this.getIdentity();
+        if (!id || !id.server || !id.charId) return;
 
         try {
           if (typeof AFO_STATE_MANAGER !== 'undefined') {
@@ -794,15 +841,15 @@ const AFO_RECONNECT = {
             // restarts after an otherwise successful reconnect.
             if (typeof AFO_STATE_MANAGER.modulesPresent !== 'function' ||
                 AFO_STATE_MANAGER.modulesPresent()) {
-              AFO_STATE_MANAGER.save();
+              AFO_STATE_MANAGER.save(id);
             }
           }
           if (typeof AFO_STORAGE !== 'undefined') {
-            this._pinTab(GAME.server, GAME.char_id);
+            this._pinTab(id.server, id.charId);
             AFO_STORAGE.set({
-              [this._targetKey(GAME.server)]: {
-                server: GAME.server,
-                charId: GAME.char_id,
+              [this._targetKey(id.server)]: {
+                server: id.server,
+                charId: id.charId,
                 savedAt: Date.now()
               }
             });
@@ -839,12 +886,72 @@ const AFO_RECONNECT = {
       return;
     }
 
+    // Save module state explicitly (with the remembered identity - live
+    // char_id is already 0 here). Don't rely only on beforeunload.
+    try {
+      if (typeof AFO_STATE_MANAGER !== 'undefined' &&
+          (typeof AFO_STATE_MANAGER.modulesPresent !== 'function' || AFO_STATE_MANAGER.modulesPresent())) {
+        const id = this.getIdentity();
+        if (id) await AFO_STATE_MANAGER.save(id);
+      }
+    } catch (e) {
+      console.warn('[AFO_RECONNECT] State save before redirect failed:', e);
+    }
+
     // Save target and redirect with small delay so user can see what's happening
     this._showStatus((reason ? 'Reconnect (' + reason + ')' : 'Rozłączono z serwerem') + ' — przekierowuję na stronę główną...');
     await this.saveReconnectTarget();
 
+    // Never navigate while the network is down: we'd land on the browser's
+    // error page where no bot script runs (Chrome may auto-reload it, Android
+    // WebView / Tauri don't - the bot would be dead for good).
+    await this._waitForNetwork();
+
     await this.sleep(1500);
     window.location.href = 'https://kosmiczni.pl/';
+  },
+
+  /**
+   * Resolve once kosmiczni.pl looks reachable. navigator.onLine === false is
+   * trusted (waits indefinitely); a failing probe while "online" is waited out
+   * for at most PROBE_MAX_MS, because a CSP-blocked probe (mobile WebView)
+   * would otherwise look like a permanent outage.
+   */
+  async _waitForNetwork() {
+    const PROBE_MAX_MS = 90000;
+    const probe = async (url) => {
+      try {
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const t = setTimeout(() => { if (ctrl) ctrl.abort(); }, 5000);
+        await fetch(url + (url.includes('?') ? '&' : '?') + '_=' + Date.now(),
+          { mode: 'no-cors', cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
+        clearTimeout(t);
+        return true;
+      } catch (e) {
+        return false;
+      }
+    };
+
+    const t0 = Date.now();
+    let probeFailSince = 0;
+    for (let round = 0; ; round++) {
+      const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+      if (online) {
+        if (await probe('https://kosmiczni.pl/favicon.ico') || await probe('/favicon.ico')) {
+          if (round > 0) console.log('[AFO_RECONNECT] Network back after ' + Math.round((Date.now() - t0) / 1000) + 's');
+          return;
+        }
+        if (!probeFailSince) probeFailSince = Date.now();
+        if (Date.now() - probeFailSince > PROBE_MAX_MS) {
+          console.warn('[AFO_RECONNECT] Probe still failing after ' + PROBE_MAX_MS / 1000 + 's (CSP?) - redirecting anyway');
+          return;
+        }
+      } else {
+        probeFailSince = 0;
+      }
+      this._showStatus('Brak sieci — czekam z przekierowaniem (' + Math.round((Date.now() - t0) / 1000) + 's)...');
+      await this.sleep(5000);
+    }
   },
 
   // ============================================
@@ -1454,9 +1561,11 @@ const AFO_RECONNECT = {
   async saveReconnectTarget() {
     if (typeof AFO_STORAGE === 'undefined') return;
 
-    // Get server/char from GAME (current session) or from target fields
-    const server = (typeof GAME !== 'undefined' && GAME.server) ? GAME.server : this.targetServer;
-    const charId = (typeof GAME !== 'undefined' && GAME.char_id) ? GAME.char_id : this.targetCharId;
+    // Live GAME values / remembered identity first (char_id is already zeroed
+    // after a socket loss on client 2.9.x), then the target fields.
+    const id = this.getIdentity();
+    const server = (id && id.server) || ((typeof GAME !== 'undefined' && GAME.server) ? GAME.server : this.targetServer);
+    const charId = (id && id.charId) || this.targetCharId || (this.tabPin && this.tabPin.charId) || null;
 
     if (!server) {
       console.warn('[AFO_RECONNECT] No server info available for reconnect target');

@@ -964,16 +964,17 @@
         }
 
         const opponent = opponents[0];
-        const index = parseInt(opponent.getAttribute('data-index'));
+        // Game 2.9.x: arena attack targets player id (data-target), not list index
+        const target = parseInt(opponent.getAttribute('data-target'));
 
-        if (isNaN(index)) {
-          console.log('[Activities] Nie można odczytać indeksu przeciwnika');
+        if (isNaN(target)) {
+          console.log('[Activities] Nie można odczytać ID przeciwnika');
           return false;
         }
 
         // Attack
-        GAME.socket.emit('ga', { a: 46, type: 1, index: index, quick: 1 });
-        console.log('[Activities] Atakuję przeciwnika:', index);
+        GAME.socket.emit('ga', { a: 46, type: 1, target: target, quick: 1 });
+        console.log('[Activities] Atakuję przeciwnika:', target);
         await delay(2000);
 
         return true;

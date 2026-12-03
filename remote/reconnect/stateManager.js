@@ -114,14 +114,15 @@ const AFO_STATE_MANAGER = {
    * Serialize current state of all modules
    * Returns object with all module states
    */
-  serialize() {
+  serialize(identity) {
+    const id = identity || this.getIdentity() || {};
     const state = {
       savedAt: Date.now(),
-      server: typeof GAME !== 'undefined' ? GAME.server : null,
-      charId: typeof GAME !== 'undefined' ? GAME.char_id : null,
+      server: id.server || null,
+      charId: id.charId || null,
       // Account login — cross-check on restore so we never restore onto a wrong
       // account (shared-IP auto-login glitch). See reconnect.js restoreState().
-      login: typeof GAME !== 'undefined' ? GAME.login : null,
+      login: id.login || null,
       modules: {},
       extra: {}
     };
@@ -1156,18 +1157,39 @@ const AFO_STATE_MANAGER = {
   /**
    * Save current state to chrome.storage.local
    */
-  async save() {
-    if (typeof GAME === 'undefined' || !GAME.server || !GAME.char_id) {
-      console.warn('[AFO_STATE_MANAGER] GAME not available, cannot save state');
+  /**
+   * Who are we playing as? Live GAME values while logged in; otherwise the
+   * identity AFO_RECONNECT remembered while we still were. Game client 2.9.x
+   * zeroes GAME.char_id/pid synchronously on ANY socket loss — including the
+   * game's own beforeunload — so by the time a disconnect/unload handler runs,
+   * the live values are already gone.
+   */
+  getIdentity() {
+    if (typeof GAME !== 'undefined' && GAME.server && GAME.char_id > 0) {
+      return { server: GAME.server, charId: GAME.char_id, login: GAME.login || null };
+    }
+    if (typeof AFO_RECONNECT !== 'undefined' && typeof AFO_RECONNECT.getIdentity === 'function') {
+      return AFO_RECONNECT.getIdentity();
+    }
+    return null;
+  },
+
+  /**
+   * @param {Object} [identity] - {server, charId, login}; defaults to getIdentity()
+   */
+  async save(identity) {
+    const id = identity || this.getIdentity();
+    if (!id || !id.server || !id.charId) {
+      console.warn('[AFO_STATE_MANAGER] No server/char identity, cannot save state');
       return false;
     }
 
-    const key = this.getKey(GAME.server, GAME.char_id);
-    const state = this.serialize();
+    const key = this.getKey(id.server, id.charId);
+    const state = this.serialize(id);
 
     try {
       await AFO_STORAGE.set({ [key]: state });
-      console.log(`[AFO_STATE_MANAGER] Saved state for server ${GAME.server}, char ${GAME.char_id}`);
+      console.log(`[AFO_STATE_MANAGER] Saved state for server ${id.server}, char ${id.charId}`);
       return true;
     } catch (e) {
       console.error('[AFO_STATE_MANAGER] Save error:', e);

@@ -570,6 +570,12 @@ const AFO_LPVM = {
     $('#lpvm_Panel .lpvm_lpvm').click(() => {
       console.log('[AFO_LPVM:click]', { Stop: LPVM.Stop });
       if (LPVM.Stop) {
+        // Manual start: the panel is the source of truth for the limit.
+        // Daily quests / Activities run LPVM programmatically and leave behind
+        // limit=true + limit2=100 or 1 + pvm_killed=0 without touching the UI,
+        // so a later manual run used to follow invisible settings (limit
+        // silently off = endless run, or limit2=1 = stop after one list).
+        this.syncLimitFromUI();
         $(".lpvm_lpvm .lpvm_status").removeClass("red").addClass("green").html("On");
         LPVM.Stop = false;
         LPVM._startCallCount = 0; // reset diagnostic counter for new ON cycle
@@ -610,18 +616,35 @@ const AFO_LPVM = {
       });
     });
 
-    // Limit toggle
+    // Limit toggle — flip what the user SEES, not the (possibly stale) state,
+    // and always write both state and UI explicitly so they can't drift.
     $('#lpvm_Panel .lpvm_limit').click(() => {
-      LPVM.limit = !LPVM.limit;
-      $(".lpvm_limit .lpvm_status").toggleClass("green red").html(LPVM.limit ? "On" : "Off");
+      const wasOn = $(".lpvm_limit .lpvm_status").hasClass("green");
+      LPVM.limit = !wasOn;
+      $(".lpvm_limit .lpvm_status")
+        .removeClass("green red").addClass(LPVM.limit ? "green" : "red")
+        .html(LPVM.limit ? "On" : "Off");
     });
 
-    // Limit value from input
-    $("#lpvm_Panel input[name=lpvm_capt]").on('change', function () {
-      LPVM.limit2 = parseInt($(this).val()) || 60;
+    // Limit value from input — 'input' applies while typing (also while LPVM
+    // is already running), 'change' covers paste/spinner/blur.
+    $("#lpvm_Panel input[name=lpvm_capt]").on('input change', function () {
+      const v = parseInt($(this).val());
+      if (v > 0) LPVM.limit2 = v;
     });
 
     console.log('[AFO_LPVM] Handlers bound');
+  },
+
+  /** Copy limit on/off + limit value from the panel into LPVM state. */
+  syncLimitFromUI() {
+    const $status = $(".lpvm_limit .lpvm_status");
+    if ($status.length) LPVM.limit = $status.hasClass("green");
+    const v = parseInt($("#lpvm_Panel input[name=lpvm_capt]").val());
+    LPVM.limit2 = v > 0 ? v : 60;
+    // Counter may have been zeroed by Daily/Activities without a UI refresh.
+    this.UpdateKilledCounter(LPVM.pvm_killed);
+    console.log('[AFO_LPVM] Limit from panel:', LPVM.limit ? ('ON, ' + LPVM.pvm_killed + '/' + LPVM.limit2) : 'OFF');
   }
 };
 
