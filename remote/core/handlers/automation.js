@@ -23,7 +23,7 @@ const AutomationMixin = {
       this.autoExpeditions = true;
       this.autoExpeditionsInterval = setInterval(() => {
         let opponents = $("#arena_players").find(`.player button[data-option="arena_attack"][data-quick="1"]:not(.initial_hide_forced)`);
-        let opponent = parseInt(opponents.attr("data-index"));
+        let opponent = parseInt(opponents.attr("data-target"));
         setTimeout(() => {
           GAME.parseTimed();
         }, 100);
@@ -136,10 +136,11 @@ const AutomationMixin = {
 
   attackAutoArena() {
     let opponents = $("#arena_players").find(`.player button[data-option="arena_attack"][data-quick="1"]:not(.initial_hide_forced)`);
-    let opponent = parseInt(opponents.attr("data-index"));
+    // Game 2.9.x: arena attack targets player id (data-target), not list index
+    let opponent = parseInt(opponents.attr("data-target"));
     if (this.auto_arena) {
-      if (opponents.length > 0 && GAME.timed == 0) {
-        GAME.socket.emit('ga', { a: 46, type: 1, index: opponent, quick: 1 });
+      if (opponents.length > 0 && !isNaN(opponent) && GAME.timed == 0) {
+        GAME.socket.emit('ga', { a: 46, type: 1, target: opponent, quick: 1 });
         setTimeout(() => {
           this.attackAutoArena();
         }, 500);
