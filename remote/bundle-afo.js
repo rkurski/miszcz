@@ -1511,11 +1511,12 @@ const AFO_PVP = {
     // already left the tile). Their entry stays in the list until the server
     // refreshes it, and attacking them again just wastes retries.
     const ghosts = PVP._tileGhosts || new Set();
+    const own = PVP._ownChars || new Set();
     let enemies = $("#player_list_con .player").filter(function () {
       if ($(this).find(".timer").length !== 0) return false;
-      if (ghosts.size > 0) {
+      if (ghosts.size > 0 || own.size > 0) {
         const cid = parseInt($(this).find("button[data-quick=1]").attr('data-char_id'), 10);
-        if (ghosts.has(cid)) return false;
+        if (ghosts.has(cid) || own.has(cid)) return false;
       }
       return true;
     }).find("button[data-quick=1]:not(.initial_hide_forced)");
@@ -1575,8 +1576,16 @@ const AFO_PVP = {
       return;
     }
 
-    // Check if we're making progress (enemy count decreased)
-    if (PVP.lastEnemyCount === enemyCount) {
+    // Progress = the server accepted a fight since the last pass. The attackable
+    // count alone is not enough: on a crowded tile new players keep walking in,
+    // the count stays flat while we kill non-stop, and after 21 "no progress"
+    // passes the tile was abandoned with players left on it.
+    const accepted = PVP._acceptedFights || 0;
+    const killedSinceLastPass = accepted !== PVP._acceptedSeen;
+    PVP._acceptedSeen = accepted;
+
+    // Check if we're making progress
+    if (PVP.lastEnemyCount === enemyCount && !killedSinceLastPass) {
       PVP.attackRetries++;
       PVP.tileRetries++;
 
@@ -2034,6 +2043,18 @@ const AFO_PVP = {
     PVP._grBoundSocket = GAME.socket;
     GAME.socket.on('gr', (res) => {
       if (!res) return;
+      // error 68 = "Nie możesz atakować postaci z własnego konta!" — never
+      // attackable, remember for the whole session (eq(0) used to hit the same
+      // own character until tileRetries gave up and abandoned the tile).
+      if ((res.e === 68 || res.me === 68) && PVP._lastAttackTarget) {
+        if (!PVP._ownChars) PVP._ownChars = new Set();
+        if (!PVP._ownChars.has(PVP._lastAttackTarget)) {
+          console.log('[AFO_PVP] char ' + PVP._lastAttackTarget + ' is on our own account - skipping it from now on');
+        }
+        PVP._ownChars.add(PVP._lastAttackTarget);
+        PVP._awaitingFight = false;
+        return;
+      }
       // Ghost detection — error 55 can land in either field depending on flow.
       if ((res.e === 55 || res.me === 55) && PVP._lastAttackTarget) {
         if (!PVP._tileGhosts) PVP._tileGhosts = new Set();
@@ -2044,8 +2065,12 @@ const AFO_PVP = {
       if (res.a === 7 && !res.game_progress) {
         PVP._awaitingFight = false;
         PVP._lastFightRes = res;
-        // Server accepted our attack — its rate-limit window starts at our send time.
-        if (PVP._lastAttackSentT) PVP._lastAcceptedAttackT = PVP._lastAttackSentT;
+        if (!res.e) {
+          // Server accepted our attack — its rate-limit window starts at our send time.
+          if (PVP._lastAttackSentT) PVP._lastAcceptedAttackT = PVP._lastAttackSentT;
+          // Progress counter for attackLoop (see "progress" there).
+          PVP._acceptedFights = (PVP._acceptedFights || 0) + 1;
+        }
       }
     });
     console.log('[AFO_PVP] gr listener bound (event-driven attack)');
@@ -4335,7 +4360,50 @@ const AFO_GLEBIA = {
       $(".glebia_sala .glebia_status").removeClass("green").addClass("red").html("Off");
     }
 
+    this._startWatchdog();
+
     console.log('[AFO_GLEBIA] Handlers bound');
+  },
+
+  /**
+   * Watchdog — detects a silently dead chain (some path returned without
+   * scheduling the next step) and restarts it. Flips GLEBIA.stop for 1s so any
+   * zombie timers exit via their `if (GLEBIA.stop) return` guards first.
+   * 60s is far above any legitimate pause in this module (max ~3s).
+   */
+  _startWatchdog() {
+    if (GLEBIA._watchdogInterval) clearInterval(GLEBIA._watchdogInterval);
+    GLEBIA._watchdogInterval = setInterval(() => {
+      if (GLEBIA.stop || !GLEBIA._lastTick) return;
+      const staleMs = Date.now() - GLEBIA._lastTick;
+      if (staleMs < 60000) return;
+
+      const p = this.pos();
+      console.warn('[AFO_GLEBIA:watchdog] freeze detected — restarting', {
+        staleMs, case: GLEBIA.caseNumber, loc: GLEBIA.loc, x: p.x, y: p.y,
+        awaiting: GLEBIA._awaitingFight, is_loading: window.is_loading,
+        map: GAME.current_loc && GAME.current_loc.name
+      });
+
+      GLEBIA._lastTick = Date.now();
+      GLEBIA.stop = true;
+      setTimeout(() => {
+        if (!$('#glebia_Panel .glebia_toggle .glebia_status').hasClass('green')) return; // user turned it off
+        GLEBIA.caseNumber = 0;
+        GLEBIA.isAttacking = false;
+        GLEBIA._awaitingFight = false;
+        GLEBIA.attackRetries = 0;
+        GLEBIA.tileRetries = 0;
+        GLEBIA.lastEnemyCount = -1;
+        GLEBIA._attackLoadingRetries = 0;
+        GLEBIA._isLoadingRetries = 0;
+        GLEBIA._startCallCount = 0;
+        GLEBIA.stop = false;
+        GLEBIA._lastTick = Date.now();
+        this.start();
+        console.warn('[AFO_GLEBIA:watchdog] restarted');
+      }, 1000);
+    }, 10000);
   },
 
   saveRajskaSala() {
@@ -4387,6 +4455,31 @@ const AFO_GLEBIA = {
     return (GLEBIA.speed || 50) >= 150;
   },
 
+  /**
+   * Game request in flight? The game client keeps this in the GLOBAL
+   * `is_loading` (GAME.is_loading no longer exists - it's always undefined on
+   * 2.9.x, so the old check silently never fired).
+   */
+  isGameLoading() {
+    return window.is_loading === true || GAME.is_loading === true || $("#loader").is(":visible");
+  },
+
+  /**
+   * Current position as numbers. char_data.x/y/loc come as STRINGS right
+   * after entering the game / a map load ("2", not 2) and only become numbers
+   * after a move. Every strict comparison in go() (x === 11 ...) failed on
+   * strings, no branch matched and the chain died silently - the character
+   * cleared its tile and then just stood there.
+   */
+  pos() {
+    return { x: parseInt(GAME.char_data.x, 10), y: parseInt(GAME.char_data.y, 10) };
+  },
+
+  // Server-side PvP rate limit: an attack sent <~250ms after the previous
+  // ACCEPTED one is silently dropped (only a:24 comes back, no a:7). Measured
+  // on 2.9.x: 239-248ms = 0/14 accepted, 261-277ms = 15/15. Same as pvp.js.
+  ATTACK_MIN_INTERVAL_MS: 265,
+
   // === Move cooldown machinery (mirror of AFO_PVP — see pvp.js for rationale) ===
   MOVE_COOLDOWN_TURN_MS: 250,
   MOVE_COOLDOWN_SAME_BASE_MS: 250,
@@ -4426,8 +4519,7 @@ const AFO_GLEBIA = {
       return;
     }
 
-    const startX = GAME.char_data.x;
-    const startY = GAME.char_data.y;
+    const { x: startX, y: startY } = this.pos();
     const { dx, dy } = this._moveDelta(dir);
     const targetX = startX + dx;
     const targetY = startY + dy;
@@ -4440,8 +4532,7 @@ const AFO_GLEBIA = {
     const TIMEOUT_MS = 600;
     const poll = () => {
       if (GLEBIA.stop) return;
-      const cx = GAME.char_data.x;
-      const cy = GAME.char_data.y;
+      const { x: cx, y: cy } = this.pos();
       if (cx === targetX && cy === targetY) { setTimeout(cb, 10); return; }
       if (cx !== startX || cy !== startY) { setTimeout(cb, 10); return; }
       if (performance.now() - t0 > TIMEOUT_MS) { cb(); return; }
@@ -4456,10 +4547,26 @@ const AFO_GLEBIA = {
   //   them on the next attackLoop pass instead of burning 20 retries on a
   //   player who already walked off (matters on crowded Głębia tiles).
   _bindGrListener() {
-    if (GLEBIA._grBound || !GAME || !GAME.socket) return;
-    GLEBIA._grBound = true;
+    if (!GAME || !GAME.socket) return;
+    // Re-bind when the socket object changes (socket.io reconnect) - otherwise
+    // the listener sits on the dead socket and _awaitingFight never clears.
+    if (GLEBIA._grBoundSocket === GAME.socket) return;
+    GLEBIA._grBoundSocket = GAME.socket;
     GAME.socket.on('gr', (res) => {
       if (!res) return;
+      // error 68 = "Nie możesz atakować postaci z własnego konta!" — one of the
+      // user's own characters stands on the tile. Never attackable, so remember
+      // it for the whole session. Before: eq(0) hit it 20x in a row, then the
+      // tile was abandoned with everyone else on it untouched.
+      if ((res.e === 68 || res.me === 68) && GLEBIA._lastAttackTarget) {
+        if (!GLEBIA._ownChars) GLEBIA._ownChars = new Set();
+        if (!GLEBIA._ownChars.has(GLEBIA._lastAttackTarget)) {
+          console.log('[AFO_GLEBIA] char ' + GLEBIA._lastAttackTarget + ' is on our own account - skipping it from now on');
+        }
+        GLEBIA._ownChars.add(GLEBIA._lastAttackTarget);
+        GLEBIA._awaitingFight = false;
+        return;
+      }
       if ((res.e === 55 || res.me === 55) && GLEBIA._lastAttackTarget) {
         if (!GLEBIA._tileGhosts) GLEBIA._tileGhosts = new Set();
         GLEBIA._tileGhosts.add(GLEBIA._lastAttackTarget);
@@ -4469,6 +4576,12 @@ const AFO_GLEBIA = {
       if (res.a === 7 && !res.game_progress) {
         GLEBIA._awaitingFight = false;
         GLEBIA._lastFightRes = res;
+        if (!res.e) {
+          // Server accepted our attack - its rate-limit window starts at our send time.
+          if (GLEBIA._lastAttackSentT) GLEBIA._lastAcceptedAttackT = GLEBIA._lastAttackSentT;
+          // Progress counter for attackLoop (see "progress" there).
+          GLEBIA._acceptedFights = (GLEBIA._acceptedFights || 0) + 1;
+        }
       }
     });
     console.log('[AFO_GLEBIA] gr listener bound (ghost-aware)');
@@ -4493,6 +4606,9 @@ const AFO_GLEBIA = {
   // ============================================
 
   start() {
+    // Heartbeat for the watchdog - proves the chain is alive.
+    GLEBIA._lastTick = Date.now();
+
     // Throttled diagnostic logs — only first 5 calls per ON, set in bindHandlers.
     if (GLEBIA._startCallCount === undefined) GLEBIA._startCallCount = 0;
     GLEBIA._startCallCount++;
@@ -4500,7 +4616,7 @@ const AFO_GLEBIA = {
       console.log('[AFO_GLEBIA:start]', {
         call: GLEBIA._startCallCount,
         stop: GLEBIA.stop,
-        is_loading: GAME.is_loading,
+        is_loading: window.is_loading,
         caseNumber: GLEBIA.caseNumber,
         x: GAME.char_data?.x, y: GAME.char_data?.y,
         socket_connected: GAME.socket?.connected
@@ -4516,9 +4632,10 @@ const AFO_GLEBIA = {
     this._bindGrListener();
 
     // High-speed bypass: at speed >= 150 we don't wait for is_loading to clear.
-    const canSkipLoading = GAME.is_loading && this.shouldBypassLoading();
+    const loading = this.isGameLoading();
+    const canSkipLoading = loading && this.shouldBypassLoading();
 
-    if (!GAME.is_loading || canSkipLoading) {
+    if (!loading || canSkipLoading) {
       GLEBIA._isLoadingRetries = 0;
       this.action();
     } else {
@@ -4563,8 +4680,8 @@ const AFO_GLEBIA = {
   go() {
     GLEBIA.attackChecks = 0;
 
-    const x = GAME.char_data.x;
-    const y = GAME.char_data.y;
+    // Numbers, not the raw (often string) char_data values - see pos().
+    const { x, y } = this.pos();
 
     if (x === 11 && y === 11 && GLEBIA.dogory && GLEBIA.loc === 1) {
       this.cofanie2();
@@ -4645,12 +4762,23 @@ const AFO_GLEBIA = {
       (x === 15 && GLEBIA.loc === 2) ||
       (x === 7 && y === 7 && GLEBIA.loc === 2)) {
       this.move(1);
+    } else {
+      // No rule for this tile (unknown map, loc=7 outside Głębia, unexpected
+      // position). Never end the chain here - the old code returned without
+      // scheduling anything and the bot froze forever on a cleared tile.
+      const key = GLEBIA.loc + ':' + x + '|' + y;
+      if (GLEBIA._noRouteKey !== key) {
+        GLEBIA._noRouteKey = key;
+        console.warn('[AFO_GLEBIA] go(): no route from loc=' + GLEBIA.loc + ' ' + x + '|' + y +
+          ' (map: ' + (GAME.current_loc && GAME.current_loc.name) + ') - re-checking');
+      }
+      setTimeout(() => this.start(), this.scaleDelay(1000, 300, 1000));
     }
   },
 
   cofanie() {
     if (GLEBIA.stop) return;
-    const y = GAME.char_data.y;
+    const y = this.pos().y;
     if (y <= 1) {
       setTimeout(() => this.start(), GLEBIA.wait);
       return;
@@ -4660,7 +4788,7 @@ const AFO_GLEBIA = {
 
   cofanie2() {
     if (GLEBIA.stop) return;
-    const y = GAME.char_data.y;
+    const y = this.pos().y;
     if (y <= 2) {
       setTimeout(() => this.start(), GLEBIA.wait);
       return;
@@ -4714,11 +4842,12 @@ const AFO_GLEBIA = {
   przejdzWithRetry(retries) {
     if (GLEBIA.stop) return;
     if (retries === undefined) retries = 3;
-    const startLoc = GAME.char_data.loc;
+    // String compare: loc flips "84" -> 84 on its own after a map load.
+    const startLoc = String(GAME.char_data.loc);
     this.przejdz();
     this.waitForLocChange(() => {
       if (GLEBIA.stop) return;
-      if (GAME.char_data.loc !== startLoc) {
+      if (String(GAME.char_data.loc) !== startLoc) {
         setTimeout(() => this.start(), GLEBIA.wait);
         return;
       }
@@ -4740,12 +4869,12 @@ const AFO_GLEBIA = {
    */
   waitForLocChange(cb) {
     if (GLEBIA.stop) return;
-    const startLoc = GAME.char_data.loc;
+    const startLoc = String(GAME.char_data.loc);
     const t0 = performance.now();
     const TIMEOUT_MS = 1500;
     const poll = () => {
       if (GLEBIA.stop) return;
-      if (GAME.char_data.loc !== startLoc) {
+      if (String(GAME.char_data.loc) !== startLoc) {
         setTimeout(cb, 150);
         return;
       }
@@ -4807,9 +4936,8 @@ const AFO_GLEBIA = {
     // Mark that we're attacking - blocks main loop progression
     GLEBIA.isAttacking = true;
 
-    // Save current position to detect tile change
-    const startX = GAME.char_data.x;
-    const startY = GAME.char_data.y;
+    // Save current position to detect tile change (numbers - see pos())
+    const { x: startX, y: startY } = this.pos();
 
     // Reset attack state
     GLEBIA.attackRetries = 0;
@@ -4825,18 +4953,31 @@ const AFO_GLEBIA = {
     // Check if stopped
     if (GLEBIA.stop) return;
 
+    // Heartbeat for the watchdog - proves the chain is alive.
+    GLEBIA._lastTick = Date.now();
+
     // If game is loading, wait — do NOT bypass here even at high speed.
     // Game silently drops emit() when is_loading=true (bigcode:7249), so a
     // bypassed click never produces a response, _awaitingFight stays stuck,
     // and we burn retries without progress. Crowded tiles (lots of activity)
     // make this catastrophic — was losing 100+ enemies per tile.
-    if (GAME.is_loading || $("#loader").is(":visible")) {
+    // Capped: a stuck is_loading (dropped response) must not freeze us forever.
+    if (this.isGameLoading()) {
+      GLEBIA._attackLoadingRetries = (GLEBIA._attackLoadingRetries || 0) + 1;
+      if (GLEBIA._attackLoadingRetries > 100) {
+        console.warn('[AFO_GLEBIA:attackLoop] is_loading stuck, bailing to start()');
+        GLEBIA._attackLoadingRetries = 0;
+        GLEBIA._awaitingFight = false;
+        GLEBIA.isAttacking = false;
+        setTimeout(() => this.start(), GLEBIA.wait);
+        return;
+      }
       setTimeout(() => this.attackLoop(startX, startY), this.getLoadingWait());
       return;
     }
+    GLEBIA._attackLoadingRetries = 0;
 
-    const currentX = GAME.char_data.x;
-    const currentY = GAME.char_data.y;
+    const { x: currentX, y: currentY } = this.pos();
 
     // Position changed - exit attack mode and continue main loop
     if (currentX !== startX || currentY !== startY) {
@@ -4864,11 +5005,12 @@ const AFO_GLEBIA = {
     // left the tile mid-attack). On crowded Głębia tiles this previously cost
     // up to 20 retries per ghost.
     const ghosts = GLEBIA._tileGhosts || new Set();
+    const own = GLEBIA._ownChars || new Set();
     let enemies = $("#player_list_con .player").filter(function () {
       if ($(this).find(".timer").length !== 0) return false;
-      if (ghosts.size > 0) {
+      if (ghosts.size > 0 || own.size > 0) {
         const cid = parseInt($(this).find("button[data-quick=1]").attr('data-char_id'), 10);
-        if (ghosts.has(cid)) return false;
+        if (ghosts.has(cid) || own.has(cid)) return false;
       }
       return true;
     }).find("button[data-quick=1]:not(.initial_hide_forced)");
@@ -4910,8 +5052,25 @@ const AFO_GLEBIA = {
     // Found targets — reset cleanup counter so a future emptying gets a fresh budget.
     GLEBIA._cleanupPasses = 0;
 
-    // Check if we're making progress (enemy count decreased)
-    if (GLEBIA.lastEnemyCount === enemyCount) {
+    // Server rate limit gate (see ATTACK_MIN_INTERVAL_MS). Before the progress
+    // bookkeeping, so waiting here never counts as a failed attempt. Without it
+    // half of all attacks on a crowded tile were dropped by the server.
+    const sinceAccepted = performance.now() - (GLEBIA._lastAcceptedAttackT || 0);
+    if (sinceAccepted < this.ATTACK_MIN_INTERVAL_MS) {
+      setTimeout(() => this.attackLoop(startX, startY), Math.ceil(this.ATTACK_MIN_INTERVAL_MS - sinceAccepted));
+      return;
+    }
+
+    // Progress = the server accepted a fight since the last pass. The attackable
+    // count alone is not enough: on a crowded tile new players keep walking in,
+    // the count stays flat while we kill non-stop, and after 21 "no progress"
+    // passes the tile was abandoned with 100+ players left on it.
+    const accepted = GLEBIA._acceptedFights || 0;
+    const killedSinceLastPass = accepted !== GLEBIA._acceptedSeen;
+    GLEBIA._acceptedSeen = accepted;
+
+    // Check if we're making progress
+    if (GLEBIA.lastEnemyCount === enemyCount && !killedSinceLastPass) {
       GLEBIA.attackRetries++;
       GLEBIA.tileRetries++;
 
@@ -4961,6 +5120,7 @@ const AFO_GLEBIA = {
     GLEBIA._lastAttackTarget = parseInt($btn.attr('data-char_id'), 10) || null;
     GLEBIA._awaitingFight = true;
     GLEBIA._myClicksThisCycle = (GLEBIA._myClicksThisCycle || 0) + 1;
+    GLEBIA._lastAttackSentT = performance.now();
     $btn.click();
 
     const attackDelay = this.getAttackDelay();

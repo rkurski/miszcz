@@ -267,11 +267,12 @@ const AFO_PVP = {
     // already left the tile). Their entry stays in the list until the server
     // refreshes it, and attacking them again just wastes retries.
     const ghosts = PVP._tileGhosts || new Set();
+    const own = PVP._ownChars || new Set();
     let enemies = $("#player_list_con .player").filter(function () {
       if ($(this).find(".timer").length !== 0) return false;
-      if (ghosts.size > 0) {
+      if (ghosts.size > 0 || own.size > 0) {
         const cid = parseInt($(this).find("button[data-quick=1]").attr('data-char_id'), 10);
-        if (ghosts.has(cid)) return false;
+        if (ghosts.has(cid) || own.has(cid)) return false;
       }
       return true;
     }).find("button[data-quick=1]:not(.initial_hide_forced)");
@@ -331,8 +332,16 @@ const AFO_PVP = {
       return;
     }
 
-    // Check if we're making progress (enemy count decreased)
-    if (PVP.lastEnemyCount === enemyCount) {
+    // Progress = the server accepted a fight since the last pass. The attackable
+    // count alone is not enough: on a crowded tile new players keep walking in,
+    // the count stays flat while we kill non-stop, and after 21 "no progress"
+    // passes the tile was abandoned with players left on it.
+    const accepted = PVP._acceptedFights || 0;
+    const killedSinceLastPass = accepted !== PVP._acceptedSeen;
+    PVP._acceptedSeen = accepted;
+
+    // Check if we're making progress
+    if (PVP.lastEnemyCount === enemyCount && !killedSinceLastPass) {
       PVP.attackRetries++;
       PVP.tileRetries++;
 
@@ -790,6 +799,18 @@ const AFO_PVP = {
     PVP._grBoundSocket = GAME.socket;
     GAME.socket.on('gr', (res) => {
       if (!res) return;
+      // error 68 = "Nie możesz atakować postaci z własnego konta!" — never
+      // attackable, remember for the whole session (eq(0) used to hit the same
+      // own character until tileRetries gave up and abandoned the tile).
+      if ((res.e === 68 || res.me === 68) && PVP._lastAttackTarget) {
+        if (!PVP._ownChars) PVP._ownChars = new Set();
+        if (!PVP._ownChars.has(PVP._lastAttackTarget)) {
+          console.log('[AFO_PVP] char ' + PVP._lastAttackTarget + ' is on our own account - skipping it from now on');
+        }
+        PVP._ownChars.add(PVP._lastAttackTarget);
+        PVP._awaitingFight = false;
+        return;
+      }
       // Ghost detection — error 55 can land in either field depending on flow.
       if ((res.e === 55 || res.me === 55) && PVP._lastAttackTarget) {
         if (!PVP._tileGhosts) PVP._tileGhosts = new Set();
@@ -800,8 +821,12 @@ const AFO_PVP = {
       if (res.a === 7 && !res.game_progress) {
         PVP._awaitingFight = false;
         PVP._lastFightRes = res;
-        // Server accepted our attack — its rate-limit window starts at our send time.
-        if (PVP._lastAttackSentT) PVP._lastAcceptedAttackT = PVP._lastAttackSentT;
+        if (!res.e) {
+          // Server accepted our attack — its rate-limit window starts at our send time.
+          if (PVP._lastAttackSentT) PVP._lastAcceptedAttackT = PVP._lastAttackSentT;
+          // Progress counter for attackLoop (see "progress" there).
+          PVP._acceptedFights = (PVP._acceptedFights || 0) + 1;
+        }
       }
     });
     console.log('[AFO_PVP] gr listener bound (event-driven attack)');
