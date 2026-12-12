@@ -1343,15 +1343,16 @@ const AFO_PVP = {
     this._bindGrListener();
 
     // High-speed bypass: at speed >= 150 we don't wait for is_loading to clear.
-    const canSkipLoading = GAME.is_loading && this.shouldBypassLoading();
+    const loading = this.isGameLoading();
+    const canSkipLoading = loading && this.shouldBypassLoading();
 
-    if (!PVP.stop && (!GAME.is_loading || canSkipLoading)) {
+    if (!PVP.stop && (!loading || canSkipLoading)) {
       PVP._isLoadingRetries = 0;
       if ($("#player_list_con").find("[data-option=load_more_players]").length != 0) {
         $("#player_list_con").find("[data-option=load_more_players]").click();
       }
       this.action();
-    } else if (GAME.is_loading) {
+    } else if (loading) {
       // Defensive: cap retries. After 5s of stuck is_loading, force start anyway
       // (game optimization changed timing — is_loading sometimes never clears).
       PVP._isLoadingRetries = (PVP._isLoadingRetries || 0) + 1;
@@ -1367,7 +1368,7 @@ const AFO_PVP = {
       window.setTimeout(() => this.start(), this.scaleDelay(100, 30, 150));
     } else if (PVP._startCallCount <= 5) {
       // Silent exit — PVP.stop became true. Log it so we see the path.
-      console.warn('[AFO_PVP:start] silent exit — stop=' + PVP.stop + ', is_loading=' + GAME.is_loading);
+      console.warn('[AFO_PVP:start] silent exit — stop=' + PVP.stop + ', is_loading=' + window.is_loading);
     }
   },
 
@@ -1403,26 +1404,51 @@ const AFO_PVP = {
     window.setTimeout(() => this.start(), 5);
   },
 
+  /**
+   * Max seconds we stand on a tile waiting for someone's cooldown to run out.
+   * Was 25s (90s on row y=2) and only looked at the FIRST player's timer text:
+   * measured one 62s wait for a single fight = 37% of a 3-min run. Short waits
+   * (0.3-2s) do pay off, so keep waiting - but never longer than this.
+   */
+  COOLDOWN_WAIT_MAX_S: 10,
+
+  /** Smallest remaining cooldown (s) among players on the tile, or Infinity. */
+  _minTileCooldown() {
+    const now = GAME.getTime();
+    let min = Infinity;
+    $("#player_list_con .player .timer").each(function () {
+      const end = parseInt($(this).attr('data-end'), 10);
+      if (end > 0 && end - now < min) min = end - now;
+    });
+    return min;
+  },
+
   check_players() {
     if ($("#player_list_con").find("[data-option=load_more_players]").length != 0) {
       $("#player_list_con").find("[data-option=load_more_players]").click();
     }
-    if ($("#player_list_con .player").length > 0) {
-      PVP.y = GAME.char_data.y;
-      if (document.getElementById("player_list_con").children[0].children[1].childElementCount == 3) {
-        PVP.playerTimer = $("#player_list_con .player").eq(0).find(".timer").text();
-        if (PVP.playerTimer <= '00:01:30' && PVP.y == 2 && PVP.playerTimer != '' || PVP.playerTimer <= '00:00:25' && PVP.playerTimer != '') {
-          window.setTimeout(() => this.check_players(), PVP.pvpDelay / this.getSpeedMultiplier() * 4);
-        } else {
-          window.setTimeout(() => this.start(), PVP.pvpDelay / this.getSpeedMultiplier() / 2);
-        }
-      } else {
-        window.setTimeout(() => this.start(), PVP.pvpDelay / this.getSpeedMultiplier() / 2);
-      }
-    } else {
-      window.setTimeout(() => this.start(), PVP.wait / this.getSpeedMultiplier() * 2);
-    }
+    const $players = $("#player_list_con .player");
     PVP.counter = 1;
+    if ($players.length === 0) {
+      PVP._cpWaitStart = 0;
+      window.setTimeout(() => this.start(), PVP.wait / this.getSpeedMultiplier() * 2);
+      return;
+    }
+
+    // Everyone on the tile is on cooldown and the soonest one is almost ready:
+    // wait for them (bounded), otherwise go attack / move on right away.
+    const allOnCooldown = $players.filter(function () { return $(this).find(".timer").length === 0; }).length === 0;
+    const minCd = this._minTileCooldown();
+    if (allOnCooldown && minCd > 0 && minCd <= this.COOLDOWN_WAIT_MAX_S) {
+      if (!PVP._cpWaitStart) PVP._cpWaitStart = Date.now();
+      if (Date.now() - PVP._cpWaitStart < (this.COOLDOWN_WAIT_MAX_S + 1) * 1000) {
+        PVP._lastTick = Date.now();
+        window.setTimeout(() => this.check_players(), Math.min(500, minCd * 1000 + 100));
+        return;
+      }
+    }
+    PVP._cpWaitStart = 0;
+    window.setTimeout(() => this.start(), PVP.pvpDelay / this.getSpeedMultiplier() / 2);
   },
 
   check_players2() {
@@ -1442,8 +1468,8 @@ const AFO_PVP = {
    */
   kill_players() {
     // Save current position to detect tile change
-    PVP.startX = GAME.char_data.x;
-    PVP.startY = GAME.char_data.y;
+    PVP.startX = parseInt(GAME.char_data.x, 10);
+    PVP.startY = parseInt(GAME.char_data.y, 10);
 
     // Reset attack state
     PVP.attackRetries = 0;
@@ -1451,6 +1477,7 @@ const AFO_PVP = {
     PVP._cleanupPasses = 0;       // re-check counter for players coming off cooldown
     PVP._myClicksThisCycle = 0;   // count of our own attack clicks on this tile
     PVP._tileGhosts = new Set();  // char_ids that returned "not on tile" — skip them
+    PVP._silentByTarget = {};     // char_id -> silently dropped attacks on this tile
 
     this.attackLoop();
   },
@@ -1464,7 +1491,7 @@ const AFO_PVP = {
 
     // If game is loading, wait briefly but don't block too long.
     // High-speed bypass: at speed >= 150 we don't wait for is_loading.
-    if ((GAME.is_loading || $("#loader").is(":visible")) && !this.shouldBypassLoading()) {
+    if (this.isGameLoading() && !this.shouldBypassLoading()) {
       // Cap retries — mirrors start()'s _isLoadingRetries pattern. Without this,
       // a stuck is_loading (e.g. dropped gr response after socket hiccup) silently
       // freezes attackLoop forever. After ~5-8s, bail back to start() which can
@@ -1482,8 +1509,8 @@ const AFO_PVP = {
     }
     PVP._attackLoadingRetries = 0;
 
-    const currentX = GAME.char_data.x;
-    const currentY = GAME.char_data.y;
+    const currentX = parseInt(GAME.char_data.x, 10);
+    const currentY = parseInt(GAME.char_data.y, 10);
 
     // Position changed - exit attack mode and continue main loop
     if (currentX !== PVP.startX || currentY !== PVP.startY) {
@@ -1510,12 +1537,14 @@ const AFO_PVP = {
     // Also skip "ghost" players — those whose attack returned error 55 (player
     // already left the tile). Their entry stays in the list until the server
     // refreshes it, and attacking them again just wastes retries.
+    this._noteSilentReject();
     const ghosts = PVP._tileGhosts || new Set();
+    const own = PVP._ownChars || new Set();
     let enemies = $("#player_list_con .player").filter(function () {
       if ($(this).find(".timer").length !== 0) return false;
-      if (ghosts.size > 0) {
+      if (ghosts.size > 0 || own.size > 0) {
         const cid = parseInt($(this).find("button[data-quick=1]").attr('data-char_id'), 10);
-        if (ghosts.has(cid)) return false;
+        if (ghosts.has(cid) || own.has(cid)) return false;
       }
       return true;
     }).find("button[data-quick=1]:not(.initial_hide_forced)");
@@ -1523,8 +1552,8 @@ const AFO_PVP = {
 
     // Cleanup logic — only wait if someone's cooldown is about to expire NOW.
     // Each .timer has data-end=<unix seconds>. Compute the smallest remaining
-    // cooldown across all players on the tile. If even the soonest is >5s, no
-    // sense waiting — go. If it's small, wait precisely that long (cap ~3s).
+    // cooldown across all players on the tile. If even the soonest is >COOLDOWN_WAIT_MAX_S, no
+    // sense waiting — go. If it's small, wait precisely that long (same cap).
     // This kills the long pause when the only "blocker" is a 4-minute foreign
     // cooldown (we can't attack them anyway).
     if (enemyCount === 0) {
@@ -1535,7 +1564,7 @@ const AFO_PVP = {
         if (end > 0) cooldowns.push(end - now);
       });
       const minCd = cooldowns.length ? Math.min.apply(null, cooldowns) : 0;
-      const CLEANUP_THRESHOLD_S = 5;
+      const CLEANUP_THRESHOLD_S = this.COOLDOWN_WAIT_MAX_S;
 
       const moveOn = () => {
         PVP.attackRetries = 0;
@@ -1552,7 +1581,7 @@ const AFO_PVP = {
       }
       if ((PVP._cleanupPasses || 0) < 2) {
         PVP._cleanupPasses = (PVP._cleanupPasses || 0) + 1;
-        const waitMs = Math.min(3000, minCd * 1000 + 200);
+        const waitMs = Math.min(this.COOLDOWN_WAIT_MAX_S * 1000 + 200, minCd * 1000 + 200);
         window.setTimeout(() => this.attackLoop(), waitMs);
         return;
       }
@@ -1575,8 +1604,16 @@ const AFO_PVP = {
       return;
     }
 
-    // Check if we're making progress (enemy count decreased)
-    if (PVP.lastEnemyCount === enemyCount) {
+    // Progress = the server accepted a fight since the last pass. The attackable
+    // count alone is not enough: on a crowded tile new players keep walking in,
+    // the count stays flat while we kill non-stop, and after 21 "no progress"
+    // passes the tile was abandoned with players left on it.
+    const accepted = PVP._acceptedFights || 0;
+    const killedSinceLastPass = accepted !== PVP._acceptedSeen;
+    PVP._acceptedSeen = accepted;
+
+    // Check if we're making progress
+    if (PVP.lastEnemyCount === enemyCount && !killedSinceLastPass) {
       PVP.attackRetries++;
       PVP.tileRetries++;
 
@@ -1617,6 +1654,7 @@ const AFO_PVP = {
     PVP._awaitingFight = true;
     PVP._myClicksThisCycle = (PVP._myClicksThisCycle || 0) + 1;
     PVP._lastAttackSentT = performance.now();
+    PVP._lastAttackAnswered = false;
     $btn.click();
 
     const attackDelay = this.getAttackDelay();
@@ -1638,6 +1676,28 @@ const AFO_PVP = {
       window.setTimeout(() => checkAndContinue(attempts + 1), Math.max(10, Math.round(attackDelay / 2)));
     };
     checkAndContinue(0);
+  },
+
+  /**
+   * Some players get our attack silently dropped (no a:7, no error — just the
+   * a:24 _character echo), not because of the 250ms rate limit (the gate
+   * already waits for that) but because of their own state. Since we always
+   * hit eq(0), one such player used to soak up all 21 tile retries and the
+   * rest of the tile was abandoned untouched. Two silent drops in a row on the
+   * same target => treat as a tile ghost and move on to the next player.
+   */
+  _noteSilentReject() {
+    const id = PVP._lastAttackTarget;
+    if (!id || PVP._lastAttackAnswered !== false) return;
+    if (performance.now() - (PVP._lastAttackSentT || 0) < 150) return; // reply may still be in flight
+    PVP._lastAttackAnswered = null; // count this attack once
+    const m = PVP._silentByTarget || (PVP._silentByTarget = {});
+    m[id] = (m[id] || 0) + 1;
+    if (m[id] >= 2) {
+      if (!PVP._tileGhosts) PVP._tileGhosts = new Set();
+      if (!PVP._tileGhosts.has(id)) console.log('[AFO_PVP] char ' + id + ' ignores our attacks on this tile - skipping it');
+      PVP._tileGhosts.add(id);
+    }
   },
 
   // Legacy alias for compatibility
@@ -1716,8 +1776,8 @@ const AFO_PVP = {
   },
 
   go() {
-    let x = GAME.char_data.x;
-    let y = GAME.char_data.y;
+    let x = parseInt(GAME.char_data.x, 10);
+    let y = parseInt(GAME.char_data.y, 10);
 
     if (x == 14 && y == 14 && PVP.loc === 1) {
       this.zejdz(); PVP.g = 2; PVP.tele = true;
@@ -1843,8 +1903,8 @@ const AFO_PVP = {
       return;
     }
 
-    const startX = GAME.char_data.x;
-    const startY = GAME.char_data.y;
+    const startX = parseInt(GAME.char_data.x, 10);
+    const startY = parseInt(GAME.char_data.y, 10);
     const { dx, dy } = this._moveDelta(dir);
     const targetX = startX + dx;
     const targetY = startY + dy;
@@ -1857,8 +1917,8 @@ const AFO_PVP = {
     const TIMEOUT_MS = 600;
     const poll = () => {
       if (PVP.stop) return;
-      const cx = GAME.char_data.x;
-      const cy = GAME.char_data.y;
+      const cx = parseInt(GAME.char_data.x, 10);
+      const cy = parseInt(GAME.char_data.y, 10);
       if (cx === targetX && cy === targetY) {
         // Tiny settle delay so subsequent DOM (player_list) is fresh.
         window.setTimeout(cb, 10);
@@ -1884,7 +1944,7 @@ const AFO_PVP = {
    */
   cofanie() {
     if (PVP.stop) return;
-    PVP.x = GAME.char_data.x;
+    PVP.x = parseInt(GAME.char_data.x, 10);
     if (PVP.x >= 7) {
       this.go_down();
       return;
@@ -2019,6 +2079,15 @@ const AFO_PVP = {
     return (PVP.speed || 50) >= 150;
   },
 
+  /**
+   * Game request in flight? The game keeps this in the GLOBAL `is_loading`;
+   * GAME.is_loading doesn't exist on 2.9.x (always undefined), so the old
+   * checks never fired at low speeds.
+   */
+  isGameLoading() {
+    return window.is_loading === true || GAME.is_loading === true || $("#loader").is(":visible");
+  },
+
   // Idempotent socket listener for fight responses (a:7) and ghost detection.
   // - a:7 → flip _awaitingFight so attackLoop can fire next attack without fixed delay.
   // - error 55 ("player not on tile") → mark last target as ghost so the next
@@ -2034,6 +2103,23 @@ const AFO_PVP = {
     PVP._grBoundSocket = GAME.socket;
     GAME.socket.on('gr', (res) => {
       if (!res) return;
+      // Any verdict on our last attack (fight / own-account / not-on-tile)
+      // means it was NOT silently dropped — see _noteSilentReject().
+      if (res.a === 7 || res.e === 55 || res.me === 55 || res.e === 68 || res.me === 68) {
+        PVP._lastAttackAnswered = true;
+      }
+      // error 68 = "Nie możesz atakować postaci z własnego konta!" — never
+      // attackable, remember for the whole session (eq(0) used to hit the same
+      // own character until tileRetries gave up and abandoned the tile).
+      if ((res.e === 68 || res.me === 68) && PVP._lastAttackTarget) {
+        if (!PVP._ownChars) PVP._ownChars = new Set();
+        if (!PVP._ownChars.has(PVP._lastAttackTarget)) {
+          console.log('[AFO_PVP] char ' + PVP._lastAttackTarget + ' is on our own account - skipping it from now on');
+        }
+        PVP._ownChars.add(PVP._lastAttackTarget);
+        PVP._awaitingFight = false;
+        return;
+      }
       // Ghost detection — error 55 can land in either field depending on flow.
       if ((res.e === 55 || res.me === 55) && PVP._lastAttackTarget) {
         if (!PVP._tileGhosts) PVP._tileGhosts = new Set();
@@ -2044,8 +2130,12 @@ const AFO_PVP = {
       if (res.a === 7 && !res.game_progress) {
         PVP._awaitingFight = false;
         PVP._lastFightRes = res;
-        // Server accepted our attack — its rate-limit window starts at our send time.
-        if (PVP._lastAttackSentT) PVP._lastAcceptedAttackT = PVP._lastAttackSentT;
+        if (!res.e) {
+          // Server accepted our attack — its rate-limit window starts at our send time.
+          if (PVP._lastAttackSentT) PVP._lastAcceptedAttackT = PVP._lastAttackSentT;
+          // Progress counter for attackLoop (see "progress" there).
+          PVP._acceptedFights = (PVP._acceptedFights || 0) + 1;
+        }
       }
     });
     console.log('[AFO_PVP] gr listener bound (event-driven attack)');
@@ -4335,7 +4425,50 @@ const AFO_GLEBIA = {
       $(".glebia_sala .glebia_status").removeClass("green").addClass("red").html("Off");
     }
 
+    this._startWatchdog();
+
     console.log('[AFO_GLEBIA] Handlers bound');
+  },
+
+  /**
+   * Watchdog — detects a silently dead chain (some path returned without
+   * scheduling the next step) and restarts it. Flips GLEBIA.stop for 1s so any
+   * zombie timers exit via their `if (GLEBIA.stop) return` guards first.
+   * 60s is far above any legitimate pause in this module (max ~3s).
+   */
+  _startWatchdog() {
+    if (GLEBIA._watchdogInterval) clearInterval(GLEBIA._watchdogInterval);
+    GLEBIA._watchdogInterval = setInterval(() => {
+      if (GLEBIA.stop || !GLEBIA._lastTick) return;
+      const staleMs = Date.now() - GLEBIA._lastTick;
+      if (staleMs < 60000) return;
+
+      const p = this.pos();
+      console.warn('[AFO_GLEBIA:watchdog] freeze detected — restarting', {
+        staleMs, case: GLEBIA.caseNumber, loc: GLEBIA.loc, x: p.x, y: p.y,
+        awaiting: GLEBIA._awaitingFight, is_loading: window.is_loading,
+        map: GAME.current_loc && GAME.current_loc.name
+      });
+
+      GLEBIA._lastTick = Date.now();
+      GLEBIA.stop = true;
+      setTimeout(() => {
+        if (!$('#glebia_Panel .glebia_toggle .glebia_status').hasClass('green')) return; // user turned it off
+        GLEBIA.caseNumber = 0;
+        GLEBIA.isAttacking = false;
+        GLEBIA._awaitingFight = false;
+        GLEBIA.attackRetries = 0;
+        GLEBIA.tileRetries = 0;
+        GLEBIA.lastEnemyCount = -1;
+        GLEBIA._attackLoadingRetries = 0;
+        GLEBIA._isLoadingRetries = 0;
+        GLEBIA._startCallCount = 0;
+        GLEBIA.stop = false;
+        GLEBIA._lastTick = Date.now();
+        this.start();
+        console.warn('[AFO_GLEBIA:watchdog] restarted');
+      }, 1000);
+    }, 10000);
   },
 
   saveRajskaSala() {
@@ -4387,6 +4520,31 @@ const AFO_GLEBIA = {
     return (GLEBIA.speed || 50) >= 150;
   },
 
+  /**
+   * Game request in flight? The game client keeps this in the GLOBAL
+   * `is_loading` (GAME.is_loading no longer exists - it's always undefined on
+   * 2.9.x, so the old check silently never fired).
+   */
+  isGameLoading() {
+    return window.is_loading === true || GAME.is_loading === true || $("#loader").is(":visible");
+  },
+
+  /**
+   * Current position as numbers. char_data.x/y/loc come as STRINGS right
+   * after entering the game / a map load ("2", not 2) and only become numbers
+   * after a move. Every strict comparison in go() (x === 11 ...) failed on
+   * strings, no branch matched and the chain died silently - the character
+   * cleared its tile and then just stood there.
+   */
+  pos() {
+    return { x: parseInt(GAME.char_data.x, 10), y: parseInt(GAME.char_data.y, 10) };
+  },
+
+  // Server-side PvP rate limit: an attack sent <~250ms after the previous
+  // ACCEPTED one is silently dropped (only a:24 comes back, no a:7). Measured
+  // on 2.9.x: 239-248ms = 0/14 accepted, 261-277ms = 15/15. Same as pvp.js.
+  ATTACK_MIN_INTERVAL_MS: 265,
+
   // === Move cooldown machinery (mirror of AFO_PVP — see pvp.js for rationale) ===
   MOVE_COOLDOWN_TURN_MS: 250,
   MOVE_COOLDOWN_SAME_BASE_MS: 250,
@@ -4426,8 +4584,7 @@ const AFO_GLEBIA = {
       return;
     }
 
-    const startX = GAME.char_data.x;
-    const startY = GAME.char_data.y;
+    const { x: startX, y: startY } = this.pos();
     const { dx, dy } = this._moveDelta(dir);
     const targetX = startX + dx;
     const targetY = startY + dy;
@@ -4440,8 +4597,7 @@ const AFO_GLEBIA = {
     const TIMEOUT_MS = 600;
     const poll = () => {
       if (GLEBIA.stop) return;
-      const cx = GAME.char_data.x;
-      const cy = GAME.char_data.y;
+      const { x: cx, y: cy } = this.pos();
       if (cx === targetX && cy === targetY) { setTimeout(cb, 10); return; }
       if (cx !== startX || cy !== startY) { setTimeout(cb, 10); return; }
       if (performance.now() - t0 > TIMEOUT_MS) { cb(); return; }
@@ -4456,10 +4612,30 @@ const AFO_GLEBIA = {
   //   them on the next attackLoop pass instead of burning 20 retries on a
   //   player who already walked off (matters on crowded Głębia tiles).
   _bindGrListener() {
-    if (GLEBIA._grBound || !GAME || !GAME.socket) return;
-    GLEBIA._grBound = true;
+    if (!GAME || !GAME.socket) return;
+    // Re-bind when the socket object changes (socket.io reconnect) - otherwise
+    // the listener sits on the dead socket and _awaitingFight never clears.
+    if (GLEBIA._grBoundSocket === GAME.socket) return;
+    GLEBIA._grBoundSocket = GAME.socket;
     GAME.socket.on('gr', (res) => {
       if (!res) return;
+      // Any verdict on our last attack means it was NOT silently dropped.
+      if (res.a === 7 || res.e === 55 || res.me === 55 || res.e === 68 || res.me === 68) {
+        GLEBIA._lastAttackAnswered = true;
+      }
+      // error 68 = "Nie możesz atakować postaci z własnego konta!" — one of the
+      // user's own characters stands on the tile. Never attackable, so remember
+      // it for the whole session. Before: eq(0) hit it 20x in a row, then the
+      // tile was abandoned with everyone else on it untouched.
+      if ((res.e === 68 || res.me === 68) && GLEBIA._lastAttackTarget) {
+        if (!GLEBIA._ownChars) GLEBIA._ownChars = new Set();
+        if (!GLEBIA._ownChars.has(GLEBIA._lastAttackTarget)) {
+          console.log('[AFO_GLEBIA] char ' + GLEBIA._lastAttackTarget + ' is on our own account - skipping it from now on');
+        }
+        GLEBIA._ownChars.add(GLEBIA._lastAttackTarget);
+        GLEBIA._awaitingFight = false;
+        return;
+      }
       if ((res.e === 55 || res.me === 55) && GLEBIA._lastAttackTarget) {
         if (!GLEBIA._tileGhosts) GLEBIA._tileGhosts = new Set();
         GLEBIA._tileGhosts.add(GLEBIA._lastAttackTarget);
@@ -4469,6 +4645,12 @@ const AFO_GLEBIA = {
       if (res.a === 7 && !res.game_progress) {
         GLEBIA._awaitingFight = false;
         GLEBIA._lastFightRes = res;
+        if (!res.e) {
+          // Server accepted our attack - its rate-limit window starts at our send time.
+          if (GLEBIA._lastAttackSentT) GLEBIA._lastAcceptedAttackT = GLEBIA._lastAttackSentT;
+          // Progress counter for attackLoop (see "progress" there).
+          GLEBIA._acceptedFights = (GLEBIA._acceptedFights || 0) + 1;
+        }
       }
     });
     console.log('[AFO_GLEBIA] gr listener bound (ghost-aware)');
@@ -4493,6 +4675,9 @@ const AFO_GLEBIA = {
   // ============================================
 
   start() {
+    // Heartbeat for the watchdog - proves the chain is alive.
+    GLEBIA._lastTick = Date.now();
+
     // Throttled diagnostic logs — only first 5 calls per ON, set in bindHandlers.
     if (GLEBIA._startCallCount === undefined) GLEBIA._startCallCount = 0;
     GLEBIA._startCallCount++;
@@ -4500,7 +4685,7 @@ const AFO_GLEBIA = {
       console.log('[AFO_GLEBIA:start]', {
         call: GLEBIA._startCallCount,
         stop: GLEBIA.stop,
-        is_loading: GAME.is_loading,
+        is_loading: window.is_loading,
         caseNumber: GLEBIA.caseNumber,
         x: GAME.char_data?.x, y: GAME.char_data?.y,
         socket_connected: GAME.socket?.connected
@@ -4516,9 +4701,10 @@ const AFO_GLEBIA = {
     this._bindGrListener();
 
     // High-speed bypass: at speed >= 150 we don't wait for is_loading to clear.
-    const canSkipLoading = GAME.is_loading && this.shouldBypassLoading();
+    const loading = this.isGameLoading();
+    const canSkipLoading = loading && this.shouldBypassLoading();
 
-    if (!GAME.is_loading || canSkipLoading) {
+    if (!loading || canSkipLoading) {
       GLEBIA._isLoadingRetries = 0;
       this.action();
     } else {
@@ -4563,8 +4749,8 @@ const AFO_GLEBIA = {
   go() {
     GLEBIA.attackChecks = 0;
 
-    const x = GAME.char_data.x;
-    const y = GAME.char_data.y;
+    // Numbers, not the raw (often string) char_data values - see pos().
+    const { x, y } = this.pos();
 
     if (x === 11 && y === 11 && GLEBIA.dogory && GLEBIA.loc === 1) {
       this.cofanie2();
@@ -4645,12 +4831,23 @@ const AFO_GLEBIA = {
       (x === 15 && GLEBIA.loc === 2) ||
       (x === 7 && y === 7 && GLEBIA.loc === 2)) {
       this.move(1);
+    } else {
+      // No rule for this tile (unknown map, loc=7 outside Głębia, unexpected
+      // position). Never end the chain here - the old code returned without
+      // scheduling anything and the bot froze forever on a cleared tile.
+      const key = GLEBIA.loc + ':' + x + '|' + y;
+      if (GLEBIA._noRouteKey !== key) {
+        GLEBIA._noRouteKey = key;
+        console.warn('[AFO_GLEBIA] go(): no route from loc=' + GLEBIA.loc + ' ' + x + '|' + y +
+          ' (map: ' + (GAME.current_loc && GAME.current_loc.name) + ') - re-checking');
+      }
+      setTimeout(() => this.start(), this.scaleDelay(1000, 300, 1000));
     }
   },
 
   cofanie() {
     if (GLEBIA.stop) return;
-    const y = GAME.char_data.y;
+    const y = this.pos().y;
     if (y <= 1) {
       setTimeout(() => this.start(), GLEBIA.wait);
       return;
@@ -4660,7 +4857,7 @@ const AFO_GLEBIA = {
 
   cofanie2() {
     if (GLEBIA.stop) return;
-    const y = GAME.char_data.y;
+    const y = this.pos().y;
     if (y <= 2) {
       setTimeout(() => this.start(), GLEBIA.wait);
       return;
@@ -4714,11 +4911,12 @@ const AFO_GLEBIA = {
   przejdzWithRetry(retries) {
     if (GLEBIA.stop) return;
     if (retries === undefined) retries = 3;
-    const startLoc = GAME.char_data.loc;
+    // String compare: loc flips "84" -> 84 on its own after a map load.
+    const startLoc = String(GAME.char_data.loc);
     this.przejdz();
     this.waitForLocChange(() => {
       if (GLEBIA.stop) return;
-      if (GAME.char_data.loc !== startLoc) {
+      if (String(GAME.char_data.loc) !== startLoc) {
         setTimeout(() => this.start(), GLEBIA.wait);
         return;
       }
@@ -4740,12 +4938,12 @@ const AFO_GLEBIA = {
    */
   waitForLocChange(cb) {
     if (GLEBIA.stop) return;
-    const startLoc = GAME.char_data.loc;
+    const startLoc = String(GAME.char_data.loc);
     const t0 = performance.now();
     const TIMEOUT_MS = 1500;
     const poll = () => {
       if (GLEBIA.stop) return;
-      if (GAME.char_data.loc !== startLoc) {
+      if (String(GAME.char_data.loc) !== startLoc) {
         setTimeout(cb, 150);
         return;
       }
@@ -4807,9 +5005,8 @@ const AFO_GLEBIA = {
     // Mark that we're attacking - blocks main loop progression
     GLEBIA.isAttacking = true;
 
-    // Save current position to detect tile change
-    const startX = GAME.char_data.x;
-    const startY = GAME.char_data.y;
+    // Save current position to detect tile change (numbers - see pos())
+    const { x: startX, y: startY } = this.pos();
 
     // Reset attack state
     GLEBIA.attackRetries = 0;
@@ -4817,6 +5014,7 @@ const AFO_GLEBIA = {
     GLEBIA._cleanupPasses = 0;       // re-check counter for players coming off cooldown
     GLEBIA._myClicksThisCycle = 0;   // count of our own attack clicks on this tile
     GLEBIA._tileGhosts = new Set();  // char_ids that returned "not on tile" — skip them
+    GLEBIA._silentByTarget = {};     // char_id -> silently dropped attacks on this tile
 
     this.attackLoop(startX, startY);
   },
@@ -4825,18 +5023,31 @@ const AFO_GLEBIA = {
     // Check if stopped
     if (GLEBIA.stop) return;
 
+    // Heartbeat for the watchdog - proves the chain is alive.
+    GLEBIA._lastTick = Date.now();
+
     // If game is loading, wait — do NOT bypass here even at high speed.
     // Game silently drops emit() when is_loading=true (bigcode:7249), so a
     // bypassed click never produces a response, _awaitingFight stays stuck,
     // and we burn retries without progress. Crowded tiles (lots of activity)
     // make this catastrophic — was losing 100+ enemies per tile.
-    if (GAME.is_loading || $("#loader").is(":visible")) {
+    // Capped: a stuck is_loading (dropped response) must not freeze us forever.
+    if (this.isGameLoading()) {
+      GLEBIA._attackLoadingRetries = (GLEBIA._attackLoadingRetries || 0) + 1;
+      if (GLEBIA._attackLoadingRetries > 100) {
+        console.warn('[AFO_GLEBIA:attackLoop] is_loading stuck, bailing to start()');
+        GLEBIA._attackLoadingRetries = 0;
+        GLEBIA._awaitingFight = false;
+        GLEBIA.isAttacking = false;
+        setTimeout(() => this.start(), GLEBIA.wait);
+        return;
+      }
       setTimeout(() => this.attackLoop(startX, startY), this.getLoadingWait());
       return;
     }
+    GLEBIA._attackLoadingRetries = 0;
 
-    const currentX = GAME.char_data.x;
-    const currentY = GAME.char_data.y;
+    const { x: currentX, y: currentY } = this.pos();
 
     // Position changed - exit attack mode and continue main loop
     if (currentX !== startX || currentY !== startY) {
@@ -4863,12 +5074,14 @@ const AFO_GLEBIA = {
     // Also skip "ghost" players — those whose attack returned error 55 (player
     // left the tile mid-attack). On crowded Głębia tiles this previously cost
     // up to 20 retries per ghost.
+    this._noteSilentReject();
     const ghosts = GLEBIA._tileGhosts || new Set();
+    const own = GLEBIA._ownChars || new Set();
     let enemies = $("#player_list_con .player").filter(function () {
       if ($(this).find(".timer").length !== 0) return false;
-      if (ghosts.size > 0) {
+      if (ghosts.size > 0 || own.size > 0) {
         const cid = parseInt($(this).find("button[data-quick=1]").attr('data-char_id'), 10);
-        if (ghosts.has(cid)) return false;
+        if (ghosts.has(cid) || own.has(cid)) return false;
       }
       return true;
     }).find("button[data-quick=1]:not(.initial_hide_forced)");
@@ -4910,8 +5123,25 @@ const AFO_GLEBIA = {
     // Found targets — reset cleanup counter so a future emptying gets a fresh budget.
     GLEBIA._cleanupPasses = 0;
 
-    // Check if we're making progress (enemy count decreased)
-    if (GLEBIA.lastEnemyCount === enemyCount) {
+    // Server rate limit gate (see ATTACK_MIN_INTERVAL_MS). Before the progress
+    // bookkeeping, so waiting here never counts as a failed attempt. Without it
+    // half of all attacks on a crowded tile were dropped by the server.
+    const sinceAccepted = performance.now() - (GLEBIA._lastAcceptedAttackT || 0);
+    if (sinceAccepted < this.ATTACK_MIN_INTERVAL_MS) {
+      setTimeout(() => this.attackLoop(startX, startY), Math.ceil(this.ATTACK_MIN_INTERVAL_MS - sinceAccepted));
+      return;
+    }
+
+    // Progress = the server accepted a fight since the last pass. The attackable
+    // count alone is not enough: on a crowded tile new players keep walking in,
+    // the count stays flat while we kill non-stop, and after 21 "no progress"
+    // passes the tile was abandoned with 100+ players left on it.
+    const accepted = GLEBIA._acceptedFights || 0;
+    const killedSinceLastPass = accepted !== GLEBIA._acceptedSeen;
+    GLEBIA._acceptedSeen = accepted;
+
+    // Check if we're making progress
+    if (GLEBIA.lastEnemyCount === enemyCount && !killedSinceLastPass) {
       GLEBIA.attackRetries++;
       GLEBIA.tileRetries++;
 
@@ -4961,6 +5191,8 @@ const AFO_GLEBIA = {
     GLEBIA._lastAttackTarget = parseInt($btn.attr('data-char_id'), 10) || null;
     GLEBIA._awaitingFight = true;
     GLEBIA._myClicksThisCycle = (GLEBIA._myClicksThisCycle || 0) + 1;
+    GLEBIA._lastAttackSentT = performance.now();
+    GLEBIA._lastAttackAnswered = false;
     $btn.click();
 
     const attackDelay = this.getAttackDelay();
@@ -4982,6 +5214,26 @@ const AFO_GLEBIA = {
       setTimeout(() => checkAndContinue(attempts + 1), Math.max(10, Math.round(attackDelay / 2)));
     };
     checkAndContinue(0);
+  },
+
+  /**
+   * Two silently dropped attacks in a row on the same target (no a:7, no
+   * error; the rate-limit gate already rules that cause out) => skip that
+   * player on this tile instead of letting eq(0) burn all tile retries on it
+   * and abandoning everyone else. Same as AFO_PVP._noteSilentReject.
+   */
+  _noteSilentReject() {
+    const id = GLEBIA._lastAttackTarget;
+    if (!id || GLEBIA._lastAttackAnswered !== false) return;
+    if (performance.now() - (GLEBIA._lastAttackSentT || 0) < 150) return; // reply may still be in flight
+    GLEBIA._lastAttackAnswered = null; // count this attack once
+    const m = GLEBIA._silentByTarget || (GLEBIA._silentByTarget = {});
+    m[id] = (m[id] || 0) + 1;
+    if (m[id] >= 2) {
+      if (!GLEBIA._tileGhosts) GLEBIA._tileGhosts = new Set();
+      if (!GLEBIA._tileGhosts.has(id)) console.log('[AFO_GLEBIA] char ' + id + ' ignores our attacks on this tile - skipping it');
+      GLEBIA._tileGhosts.add(id);
+    }
   },
 
   // ============================================
