@@ -364,6 +364,10 @@ const AFO_GLEBIA = {
     GLEBIA._grBoundSocket = GAME.socket;
     GAME.socket.on('gr', (res) => {
       if (!res) return;
+      // Any verdict on our last attack means it was NOT silently dropped.
+      if (res.a === 7 || res.e === 55 || res.me === 55 || res.e === 68 || res.me === 68) {
+        GLEBIA._lastAttackAnswered = true;
+      }
       // error 68 = "Nie możesz atakować postaci z własnego konta!" — one of the
       // user's own characters stands on the tile. Never attackable, so remember
       // it for the whole session. Before: eq(0) hit it 20x in a row, then the
@@ -755,6 +759,7 @@ const AFO_GLEBIA = {
     GLEBIA._cleanupPasses = 0;       // re-check counter for players coming off cooldown
     GLEBIA._myClicksThisCycle = 0;   // count of our own attack clicks on this tile
     GLEBIA._tileGhosts = new Set();  // char_ids that returned "not on tile" — skip them
+    GLEBIA._silentByTarget = {};     // char_id -> silently dropped attacks on this tile
 
     this.attackLoop(startX, startY);
   },
@@ -814,6 +819,7 @@ const AFO_GLEBIA = {
     // Also skip "ghost" players — those whose attack returned error 55 (player
     // left the tile mid-attack). On crowded Głębia tiles this previously cost
     // up to 20 retries per ghost.
+    this._noteSilentReject();
     const ghosts = GLEBIA._tileGhosts || new Set();
     const own = GLEBIA._ownChars || new Set();
     let enemies = $("#player_list_con .player").filter(function () {
@@ -931,6 +937,7 @@ const AFO_GLEBIA = {
     GLEBIA._awaitingFight = true;
     GLEBIA._myClicksThisCycle = (GLEBIA._myClicksThisCycle || 0) + 1;
     GLEBIA._lastAttackSentT = performance.now();
+    GLEBIA._lastAttackAnswered = false;
     $btn.click();
 
     const attackDelay = this.getAttackDelay();
@@ -952,6 +959,26 @@ const AFO_GLEBIA = {
       setTimeout(() => checkAndContinue(attempts + 1), Math.max(10, Math.round(attackDelay / 2)));
     };
     checkAndContinue(0);
+  },
+
+  /**
+   * Two silently dropped attacks in a row on the same target (no a:7, no
+   * error; the rate-limit gate already rules that cause out) => skip that
+   * player on this tile instead of letting eq(0) burn all tile retries on it
+   * and abandoning everyone else. Same as AFO_PVP._noteSilentReject.
+   */
+  _noteSilentReject() {
+    const id = GLEBIA._lastAttackTarget;
+    if (!id || GLEBIA._lastAttackAnswered !== false) return;
+    if (performance.now() - (GLEBIA._lastAttackSentT || 0) < 150) return; // reply may still be in flight
+    GLEBIA._lastAttackAnswered = null; // count this attack once
+    const m = GLEBIA._silentByTarget || (GLEBIA._silentByTarget = {});
+    m[id] = (m[id] || 0) + 1;
+    if (m[id] >= 2) {
+      if (!GLEBIA._tileGhosts) GLEBIA._tileGhosts = new Set();
+      if (!GLEBIA._tileGhosts.has(id)) console.log('[AFO_GLEBIA] char ' + id + ' ignores our attacks on this tile - skipping it');
+      GLEBIA._tileGhosts.add(id);
+    }
   },
 
   // ============================================
