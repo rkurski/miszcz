@@ -624,6 +624,8 @@ console.log('[GameOverrides] Module loaded');
       : { x: e.clientX, y: e.clientY };
 
     const onStart = (e) => {
+      // Two fingers = the player is pinch-zooming, never a drag
+      if (e.touches && e.touches.length > 1) return;
       isDragging = true;
       const pos = getPos(e);
       const rect = container.getBoundingClientRect();
@@ -633,6 +635,8 @@ console.log('[GameOverrides] Module loaded');
     };
 
     const onMove = (e) => {
+      // A second finger landed: drop the drag and let the browser zoom
+      if (e.touches && e.touches.length > 1) { isDragging = false; return; }
       if (!isDragging) return;
       e.preventDefault();
       const pos = getPos(e);

@@ -363,7 +363,7 @@ const AFO_Templates = {
         backdrop-filter: blur(10px);
         -webkit-backdrop-filter: blur(10px);
         overflow: hidden;
-        touch-action: none;
+        touch-action: pinch-zoom;
       }
 
       /* Panel header - using .afo-header to avoid conflict with game .sekcja */
@@ -1112,6 +1112,8 @@ const AFO_Templates = {
     let isDragging = false;
 
     const onStart = (e) => {
+      // Two fingers = the player is pinch-zooming, never a drag
+      if (e.touches && e.touches.length > 1) return;
       isDragging = true;
       const clientX = e.touches ? e.touches[0].clientX : e.clientX;
       const clientY = e.touches ? e.touches[0].clientY : e.clientY;
@@ -1126,6 +1128,8 @@ const AFO_Templates = {
     };
 
     const onMove = (e) => {
+      // A second finger landed: drop the drag and let the browser zoom
+      if (e.touches && e.touches.length > 1) { isDragging = false; return; }
       if (!isDragging) return;
       e.preventDefault();
 
@@ -6809,7 +6813,7 @@ const AFO_DAILY = {
         backdrop-filter: blur(10px);
         -webkit-backdrop-filter: blur(10px);
         overflow: hidden;
-        touch-action: none;
+        touch-action: pinch-zoom;
       }
 
       #daily_Panel .daily-header {

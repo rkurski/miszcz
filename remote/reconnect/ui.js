@@ -1111,6 +1111,8 @@ const AFO_RECONNECT_UI = {
     };
 
     const onStart = (e) => {
+      // Two fingers = the player is pinch-zooming, never a drag
+      if (e.touches && e.touches.length > 1) return;
       const pos = getPos(e);
       startX = pos.x;
       startY = pos.y;
@@ -1124,6 +1126,8 @@ const AFO_RECONNECT_UI = {
     };
 
     const onMove = (e) => {
+      // A second finger landed: drop the drag and let the browser zoom
+      if (e.touches && e.touches.length > 1) { isDragging = false; return; }
       if (!isDragging) return;
 
       const pos = getPos(e);

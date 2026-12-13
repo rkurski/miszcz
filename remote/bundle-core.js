@@ -3403,6 +3403,8 @@ const AFO_RECONNECT_UI = {
     };
 
     const onStart = (e) => {
+      // Two fingers = the player is pinch-zooming, never a drag
+      if (e.touches && e.touches.length > 1) return;
       const pos = getPos(e);
       startX = pos.x;
       startY = pos.y;
@@ -3416,6 +3418,8 @@ const AFO_RECONNECT_UI = {
     };
 
     const onMove = (e) => {
+      // A second finger landed: drop the drag and let the browser zoom
+      if (e.touches && e.touches.length > 1) { isDragging = false; return; }
       if (!isDragging) return;
 
       const pos = getPos(e);
@@ -6830,6 +6834,8 @@ const PilotMixin = {
     let isDragging = false;
 
     const onStart = (e) => {
+      // Two fingers = the player is pinch-zooming, never a drag
+      if (e.touches && e.touches.length > 1) return;
       isDragging = true;
       const clientX = e.touches ? e.touches[0].clientX : e.clientX;
       const clientY = e.touches ? e.touches[0].clientY : e.clientY;
@@ -6840,6 +6846,8 @@ const PilotMixin = {
     };
 
     const onMove = (e) => {
+      // A second finger landed: drop the drag and let the browser zoom
+      if (e.touches && e.touches.length > 1) { isDragging = false; return; }
       if (!isDragging) return;
       e.preventDefault();
       const clientX = e.touches ? e.touches[0].clientX : e.clientX;
@@ -8014,6 +8022,8 @@ console.log('[GameOverrides] Module loaded');
       : { x: e.clientX, y: e.clientY };
 
     const onStart = (e) => {
+      // Two fingers = the player is pinch-zooming, never a drag
+      if (e.touches && e.touches.length > 1) return;
       isDragging = true;
       const pos = getPos(e);
       const rect = container.getBoundingClientRect();
@@ -8023,6 +8033,8 @@ console.log('[GameOverrides] Module loaded');
     };
 
     const onMove = (e) => {
+      // A second finger landed: drop the drag and let the browser zoom
+      if (e.touches && e.touches.length > 1) { isDragging = false; return; }
       if (!isDragging) return;
       e.preventDefault();
       const pos = getPos(e);
@@ -8853,7 +8865,7 @@ if (typeof GAME === 'undefined') {
   width: 220px;
   cursor: pointer;
   text-align: center;
-  touch-action: none;
+  touch-action: pinch-zoom;
   user-select: none;
   font-weight: bold;
   font-size: 12px;
@@ -9742,6 +9754,8 @@ if (typeof GAME === 'undefined') {
         const getY = (e) => e.touches?.[0]?.clientY ?? e.clientY;
 
         const onStart = (e) => {
+          // Two fingers = the player is pinch-zooming, never a drag
+          if (e.touches && e.touches.length > 1) return;
           isDragging = true;
           hasMoved = false;
           startY = getY(e);
@@ -9749,6 +9763,8 @@ if (typeof GAME === 'undefined') {
         };
 
         const onMove = (e) => {
+          // A second finger landed: drop the drag and let the browser zoom
+          if (e.touches && e.touches.length > 1) { isDragging = false; return; }
           if (!isDragging) return;
 
           // Don't allow drag when collapsed
@@ -12722,7 +12738,7 @@ class lv12all {
               cursor: move;
               box-shadow: 0 0 20px rgba(15, 76, 117, 0.5);
               min-width: 180px;
-              touch-action: none;
+              touch-action: pinch-zoom;
           }
           #sc_mini_widget .mini-header {
               display: flex;
@@ -13172,6 +13188,8 @@ class lv12all {
     let offsetX = 0, offsetY = 0, isDragging = false;
 
     const onStart = (e) => {
+      // Two fingers = the player is pinch-zooming, never a drag
+      if (e.touches && e.touches.length > 1) return;
       isDragging = true;
       const clientX = e.touches ? e.touches[0].clientX : e.clientX;
       const clientY = e.touches ? e.touches[0].clientY : e.clientY;
@@ -13182,6 +13200,8 @@ class lv12all {
     };
 
     const onMove = (e) => {
+      // A second finger landed: drop the drag and let the browser zoom
+      if (e.touches && e.touches.length > 1) { isDragging = false; return; }
       if (!isDragging) return;
       e.preventDefault();
       const clientX = e.touches ? e.touches[0].clientX : e.clientX;
@@ -13678,7 +13698,7 @@ class chestOpener {
         cursor: move;
         box-shadow: 0 0 20px rgba(225, 112, 85, 0.4);
         min-width: 180px;
-        touch-action: none;
+        touch-action: pinch-zoom;
       }
       #chest_mini_widget .mini-header {
         display: flex;
@@ -13897,6 +13917,8 @@ class chestOpener {
     let offsetX = 0, offsetY = 0, isDragging = false;
 
     const onStart = (e) => {
+      // Two fingers = the player is pinch-zooming, never a drag
+      if (e.touches && e.touches.length > 1) return;
       isDragging = true;
       const clientX = e.touches ? e.touches[0].clientX : e.clientX;
       const clientY = e.touches ? e.touches[0].clientY : e.clientY;
@@ -13907,6 +13929,8 @@ class chestOpener {
     };
 
     const onMove = (e) => {
+      // A second finger landed: drop the drag and let the browser zoom
+      if (e.touches && e.touches.length > 1) { isDragging = false; return; }
       if (!isDragging) return;
       e.preventDefault();
       const clientX = e.touches ? e.touches[0].clientX : e.clientX;
@@ -14304,7 +14328,7 @@ class itemUpgrader {
         cursor: move;
         box-shadow: 0 0 20px rgba(162, 155, 254, 0.4);
         min-width: 180px;
-        touch-action: none;
+        touch-action: pinch-zoom;
       }
       #upgrader_mini_widget .mini-header {
         display: flex;
@@ -14522,6 +14546,8 @@ class itemUpgrader {
     let offsetX = 0, offsetY = 0, isDragging = false;
 
     const onStart = (e) => {
+      // Two fingers = the player is pinch-zooming, never a drag
+      if (e.touches && e.touches.length > 1) return;
       isDragging = true;
       const clientX = e.touches ? e.touches[0].clientX : e.clientX;
       const clientY = e.touches ? e.touches[0].clientY : e.clientY;
@@ -14532,6 +14558,8 @@ class itemUpgrader {
     };
 
     const onMove = (e) => {
+      // A second finger landed: drop the drag and let the browser zoom
+      if (e.touches && e.touches.length > 1) { isDragging = false; return; }
       if (!isDragging) return;
       e.preventDefault();
       const clientX = e.touches ? e.touches[0].clientX : e.clientX;
@@ -14975,7 +15003,7 @@ class cardPackOpener {
         cursor: move;
         box-shadow: 0 0 20px rgba(253, 121, 168, 0.4);
         min-width: 180px;
-        touch-action: none;
+        touch-action: pinch-zoom;
       }
       #card_mini_widget .mini-header {
         display: flex;
@@ -15179,6 +15207,8 @@ class cardPackOpener {
     let offsetX = 0, offsetY = 0, isDragging = false;
 
     const onStart = (e) => {
+      // Two fingers = the player is pinch-zooming, never a drag
+      if (e.touches && e.touches.length > 1) return;
       isDragging = true;
       const clientX = e.touches ? e.touches[0].clientX : e.clientX;
       const clientY = e.touches ? e.touches[0].clientY : e.clientY;
@@ -15189,6 +15219,8 @@ class cardPackOpener {
     };
 
     const onMove = (e) => {
+      // A second finger landed: drop the drag and let the browser zoom
+      if (e.touches && e.touches.length > 1) { isDragging = false; return; }
       if (!isDragging) return;
       e.preventDefault();
       const clientX = e.touches ? e.touches[0].clientX : e.clientX;
