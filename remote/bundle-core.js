@@ -571,6 +571,96 @@ getCharacters();
     applyStart(saved !== null ? saved : fitScale());
   }
 
+  // ============================================
+  // TAKEOVER - when the platform does not zoom, we do
+  // ============================================
+  //
+  // The browser's own pinch always gets the first go. Measured in the APK: it starts
+  // moving the page scale once the fingers have spread/closed by ~18 screen px
+  // (touch slop). Only if they have travelled TAKEOVER_PX - well past that - and the
+  // scale still has not moved do we drive THIS gesture ourselves, by locking the viewport to the scale the fingers ask for
+  // (minimum-scale = maximum-scale = S re-zooms the page; measured in the APK).
+  // When the fingers lift, the normal 0.25 - 5 range is restored, so the browser
+  // gets its chance again on the next gesture. Nothing is remembered about the
+  // platform: no flag can get stuck in a wrong state.
+
+  const TAKEOVER_PX = 48;       // finger-span change (screen px) the platform gets to react to
+  const TAKEOVER_MS = 120;      // ...and the minimum time it gets
+  let g = null;                 // gesture in progress
+  let framePending = false;
+  let takeovers = 0;
+
+  /** Finger distance in SCREEN px (clientX shrinks/grows with the page scale). */
+  function fingerSpan(t) {
+    return Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY) * (vv ? vv.scale : 1);
+  }
+
+  function describe(el) {
+    const parts = [];
+    while (el && el.nodeType === 1 && parts.length < 3) {
+      parts.push(el.id ? '#' + el.id : el.tagName.toLowerCase());
+      el = el.parentElement;
+    }
+    return parts.join(' < ');
+  }
+
+  function writeLocked(scale) {
+    const next = 'width=' + layoutWidth + ', initial-scale=' + scale +
+      ', minimum-scale=' + scale + ', maximum-scale=' + scale;
+    if (next === meta.getAttribute('content')) return;
+    applied = next;
+    meta.setAttribute('content', next);
+  }
+
+  function onTouchStart(e) {
+    if (!vv || !layoutWidth || isDisabled() || !e.touches) return;
+    if (e.touches.length !== 2) { if (e.touches.length > 2) g = null; return; }
+    g = { span0: fingerSpan(e.touches), scale0: vv.scale, at: Date.now(), ours: false, scale: vv.scale, target: e.target };
+  }
+
+  function onTouchMove(e) {
+    if (!g || !e.touches || e.touches.length !== 2) return;
+    const ratio = fingerSpan(e.touches) / g.span0;
+
+    if (!g.ours) {
+      // The platform is zooming - it owns this gesture.
+      if (Math.abs(vv.scale - g.scale0) > 0.004) { g = null; return; }
+      // Nothing to do at the ends of the range: no movement there is correct.
+      const room = ratio > 1 ? g.scale0 < MAX_SCALE - 0.01 : g.scale0 > MIN_SCALE + 0.01;
+      if (!room) return;
+      if (Math.abs(fingerSpan(e.touches) - g.span0) < TAKEOVER_PX || Date.now() - g.at < TAKEOVER_MS) return;
+      g.ours = true;
+      takeovers++;
+      console.log('[MobileZoom] platform pinch did not respond - zooming ourselves (on: ' + describe(g.target) + ')');
+    }
+
+    if (e.cancelable) e.preventDefault();
+    g.scale = +clamp(g.scale0 * ratio).toFixed(3);
+    if (framePending) return;
+    framePending = true;
+    requestAnimationFrame(() => {
+      framePending = false;
+      if (g && g.ours) writeLocked(g.scale);
+    });
+  }
+
+  function onTouchEnd(e) {
+    if (!g) return;
+    if (e.touches && e.touches.length >= 2) return;
+    if (g.ours) {
+      // Unlock: keep the scale, give the 0.25 - 5 range back to the browser.
+      writeLocked(g.scale);
+      const keep = g.scale;
+      startScale = keep;
+      const next = 'width=' + layoutWidth + ', initial-scale=' + keep +
+        ', minimum-scale=' + MIN_SCALE + ', maximum-scale=' + MAX_SCALE;
+      applied = next;
+      meta.setAttribute('content', next);
+      remember(keep);
+    }
+    g = null;
+  }
+
   function init() {
     meta = document.querySelector('meta[name="viewport"]');
     if (!meta) return;
@@ -595,6 +685,11 @@ getCharacters();
       });
     }
 
+    document.addEventListener('touchstart', onTouchStart, { capture: true, passive: true });
+    document.addEventListener('touchmove', onTouchMove, { capture: true, passive: false });
+    document.addEventListener('touchend', onTouchEnd, { capture: true, passive: true });
+    document.addEventListener('touchcancel', onTouchEnd, { capture: true, passive: true });
+
     // Re-fit after a rotation, unless the player has pinched to a zoom of their own.
     window.addEventListener('orientationchange', () => setTimeout(() => {
       if (!layoutWidth || isDisabled()) return;
@@ -608,7 +703,7 @@ getCharacters();
       return {
         mobile: isMobile, disabled: isDisabled(), layoutWidth: layoutWidth,
         fit: fitScale(), startScale: startScale, remembered: rememberedScale(),
-        screen: screenWidth(), currentScale: vv ? +vv.scale.toFixed(3) : null,
+        screen: screenWidth(), currentScale: vv ? +vv.scale.toFixed(3) : null, takeovers: takeovers,
         viewport: meta ? meta.getAttribute('content') : null
       };
     },
