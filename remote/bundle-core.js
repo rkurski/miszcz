@@ -1,10 +1,10 @@
 // ========== remote/features/characters/charactersManager.js ==========
 // Prepend local timestamp [HH:MM:SS] to all console output
-(function () {
+(function() {
   const methods = ['log', 'warn', 'error'];
   methods.forEach(method => {
     const orig = console[method].bind(console);
-    console[method] = function (...args) {
+    console[method] = function(...args) {
       const t = new Date().toLocaleTimeString('pl-PL', { hour12: false });
       if (typeof args[0] === 'string') args[0] = `[${t}] ` + args[0];
       else args.unshift(`[${t}]`);
@@ -15,50 +15,50 @@
 
 class KwsCharactersManager {
   constructor() {
-    this.characters = [];
-    this.currentCharacterId = 0;
-    this.currentIndex = 0;
-    this.shouldReport = true;
+      this.characters = [];
+      this.currentCharacterId = 0;
+      this.currentIndex = 0;
+      this.shouldReport = true;
   }
   setCurrentCharacterId(charId) {
-    this.currentCharacterId = charId;
-    this.currentIndex = this.characters.findIndex((value, index, array) => {
-      return value == charId;
-    });
+      this.currentCharacterId = charId;
+      this.currentIndex = this.characters.findIndex((value, index, array) => {
+          return value == charId;
+      });
   }
   getNextCharId() {
-    if (this.characters.length == 1) {
-      return this.currentCharacterId;
-    }
+      if (this.characters.length == 1) {
+          return this.currentCharacterId;
+      }
 
-    var returnCharId;
+      var returnCharId;
 
-    if (this.currentIndex == this.characters.length - 1) {
-      returnCharId = this.characters[0];
-    } else {
-      returnCharId = this.characters[this.currentIndex + 1];
-    }
+      if (this.currentIndex == this.characters.length - 1) {
+          returnCharId = this.characters[0];
+      } else {
+          returnCharId = this.characters[this.currentIndex + 1];
+      }
 
-    this.setCurrentCharacterId(returnCharId);
+      this.setCurrentCharacterId(returnCharId);
 
-    return returnCharId;
+      return returnCharId;
   }
   getPreviousCharId() {
-    if (this.characters.length == 1) {
-      return this.currentCharacterId;
-    }
+      if (this.characters.length == 1) {
+          return this.currentCharacterId;
+      }
 
-    var returnCharId;
+      var returnCharId;
 
-    if (this.currentIndex == 0) {
-      returnCharId = this.characters[this.characters.length - 1];
-    } else {
-      returnCharId = this.characters[this.currentIndex - 1];
-    }
+      if (this.currentIndex == 0) {
+          returnCharId = this.characters[this.characters.length - 1];
+      } else {
+          returnCharId = this.characters[this.currentIndex - 1];
+      }
 
-    this.setCurrentCharacterId(returnCharId);
+      this.setCurrentCharacterId(returnCharId);
 
-    return returnCharId;
+      return returnCharId;
   }
 }
 
@@ -66,20 +66,20 @@ function getCharacters() {
   // Guard against missing jQuery (main page, auth pages don't have game's jQuery)
   if (typeof $ === 'undefined') return;
   if ($("#server_choose").is(":visible")) {
-    if (this.shouldReport) {
-      $("#logout").eq(0).click();
-      this.shouldReport = false;
-    }
+      if (this.shouldReport) {
+          $("#logout").eq(0).click();
+          this.shouldReport = false;
+      }
   }
   var allCharacters = [...$("li[data-option=select_char]")];
   if (allCharacters.length == 0) {
-    setTimeout(getCharacters, 200);
+      setTimeout(getCharacters, 200);
   } else {
-    var kwsCharactersManager = new KwsCharactersManager();
-    allCharacters.forEach((element, index, array) => {
-      kwsCharactersManager.characters.push(element.getAttribute("data-char_id"));
-    });
-    kwsLocalCharacters = kwsCharactersManager;
+      var kwsCharactersManager = new KwsCharactersManager();
+      allCharacters.forEach((element, index, array) => {
+          kwsCharactersManager.characters.push(element.getAttribute("data-char_id"));
+      });
+      kwsLocalCharacters = kwsCharactersManager;
   }
 }
 
@@ -521,11 +521,11 @@ getCharacters();
       return { mobile: isMobile, disabled: isDisabled(), original, applied, fit: lastFit, screen: screenWidth() };
     },
     disable() {
-      try { localStorage.setItem(OFF_KEY, '1'); } catch (e) { }
+      try { localStorage.setItem(OFF_KEY, '1'); } catch (e) {}
       if (meta && original !== null) { applied = original; meta.setAttribute('content', original); }
     },
     enable() {
-      try { localStorage.removeItem(OFF_KEY); } catch (e) { }
+      try { localStorage.removeItem(OFF_KEY); } catch (e) {}
       apply(true);
     }
   };
@@ -3638,6 +3638,121 @@ const AFO_RECONNECT = {
     return pin;
   },
 
+  _clearPin() {
+    try { if ((window.name || '').startsWith(this.PIN_TAG)) window.name = ''; } catch (e) { /* ignore */ }
+    try {
+      document.cookie = this.PIN_COOKIE + '=; domain=.kosmiczni.pl; path=/; max-age=0; SameSite=Lax';
+    } catch (e) { /* ignore */ }
+    this.tabPin = null;
+  },
+
+  // ============================================
+  // MANUAL SERVER SWITCH - the player left on purpose
+  // ============================================
+  //
+  // Without this, every unload of a server page (beforeunload) saved a
+  // reconnect target + pin for that server. A player switching s1 -> s20 by
+  // hand (in-game server select, "Wyloguj", or server select on the main
+  // page) was then dragged back to s1: the main page auto-logged into s1
+  // within 4s, and an arrival on s20 was "corrected" back to s1.
+  // Only TRUSTED (real user) events count - our own selectServer() dispatches
+  // synthetic events.
+
+  MANUAL_COOKIE: 'afo_manual',
+  MANUAL_TTL: 10 * 60,
+
+  _hasManualFlag() {
+    try { return /(?:^|;\s*)afo_manual=1/.test(document.cookie); } catch (e) { return false; }
+  },
+
+  _clearManualFlag() {
+    try {
+      document.cookie = this.MANUAL_COOKIE + '=; domain=.kosmiczni.pl; path=/; max-age=0; SameSite=Lax';
+    } catch (e) { /* ignore */ }
+  },
+
+  /**
+   * @param {number|null} fromServer - server whose pending reconnect is dropped
+   * @param {number|null} toServer - server the player chose (null = logout)
+   */
+  _markManualSwitch(fromServer, toServer, why) {
+    window.__afoManualLeave = true;
+    this._userAborted = true;
+    this.isReconnecting = false;
+    this.targetServer = toServer || null;
+    this.targetCharId = null;
+    this.savedStateToRestore = null;
+    console.log('[AFO_RECONNECT] Manual server switch (' + why + '): s' + fromServer + ' -> '
+      + (toServer ? 's' + toServer : 'logout') + ' - dropping auto-reconnect for this tab');
+
+    // Synchronous parts first - the game navigates right after this event
+    if (toServer) this.tabPin = this._writePin(toServer, null, null);
+    else this._clearPin();
+    try {
+      document.cookie = this.MANUAL_COOKIE + '=1; domain=.kosmiczni.pl; path=/; max-age='
+        + this.MANUAL_TTL + '; SameSite=Lax';
+    } catch (e) { /* ignore */ }
+
+    if (fromServer && fromServer !== toServer && typeof AFO_STORAGE !== 'undefined') {
+      try { AFO_STORAGE.remove(this._targetKey(fromServer)); } catch (e) { /* ignore */ }
+    }
+    this._showStatus(toServer
+      ? 'Ręczna zmiana serwera na s' + toServer + ' — auto-reconnect przepięty'
+      : 'Wylogowano ręcznie — auto-reconnect wyłączony dla tej karty');
+  },
+
+  _bindManualIntent() {
+    if (this._manualBound) return;
+    this._manualBound = true;
+
+    if (this.isServerPage) {
+      // In-game server select (game: location = main_page + '/login/' + val)
+      document.addEventListener('change', (e) => {
+        if (!e.isTrusted || !e.target || e.target.id !== 'available_servers') return;
+        const to = parseInt(e.target.value);
+        if (to && to !== this.currentServer) this._markManualSwitch(this.currentServer, to, 'wybór serwera w grze');
+      }, true);
+      // "Wyloguj" (also the logout button in game error dialogs)
+      document.addEventListener('click', (e) => {
+        if (!e.isTrusted || !e.target || !e.target.closest) return;
+        if (e.target.closest('[data-option="logout"]')) {
+          this._markManualSwitch(this.currentServer, null, 'wylogowanie');
+        }
+      }, true);
+    }
+
+    if (this.isMainPage) {
+      const pinned = () => (this.tabPin ? this.tabPin.server : this.targetServer);
+      // Touching the server select area = the player is choosing by hand: stop the
+      // auto-login countdown immediately, before it navigates somewhere else.
+      const onTouch = (e) => {
+        if (!e.isTrusted || !e.target || !e.target.closest) return;
+        if (!e.target.closest('#logged_id, #server_choose, #cg_login_button2')) return;
+        if (this.isReconnecting && !this._userAborted) {
+          this._userAborted = true;
+          console.log('[AFO_RECONNECT] User touched server select - auto-login paused');
+          this._showStatus('Auto-reconnect wstrzymany — wybierasz serwer ręcznie');
+        }
+      };
+      document.addEventListener('pointerdown', onTouch, true);
+      document.addEventListener('touchstart', onTouch, { capture: true, passive: true });
+
+      const onChoose = () => {
+        const sel = document.getElementById('server_choose');
+        const to = sel ? parseInt(sel.value) : null;
+        if (!to) return;
+        const from = pinned();
+        if (from !== to) this._markManualSwitch(from, to, 'wybór serwera na stronie głównej');
+      };
+      document.addEventListener('change', (e) => {
+        if (e.isTrusted && e.target && e.target.id === 'server_choose') onChoose();
+      }, true);
+      document.addEventListener('click', (e) => {
+        if (e.isTrusted && e.target && e.target.id === 'cg_login_button2') onChoose();
+      }, true);
+    }
+  },
+
   /** Pin this tab, keeping the counters when the server doesn't change. */
   _pinTab(server, charId) {
     const prev = this._readPin(false);
@@ -3675,6 +3790,7 @@ const AFO_RECONNECT = {
 
     // Detect page context
     this.detectPageContext();
+    this._bindManualIntent();
 
     // Start after brief delay to let page load
     setTimeout(() => {
@@ -3696,7 +3812,9 @@ const AFO_RECONNECT = {
       // First time this tab sees a server page: pin it from the URL. If a pin
       // already exists we leave it alone - a mismatch means we landed on the
       // wrong server and start() sends us back.
-      if (this.currentServer && !this._readPin(false)) {
+      // Same when the player just switched servers by hand (afo_manual cookie):
+      // they came here on purpose, so this tab now belongs to this server.
+      if (this.currentServer && (!this._readPin(false) || this._hasManualFlag())) {
         this._pinTab(this.currentServer, null);
       }
     }
@@ -3730,10 +3848,13 @@ const AFO_RECONNECT = {
       // the pinned server is still pending - otherwise the user simply switched
       // servers in this tab by hand and must not be dragged back.
       if (this.isServerPage && this.tabPin && this.currentServer &&
-        this.tabPin.server !== this.currentServer &&
-        await this._hasPendingTarget(this.tabPin.server)) {
+          this.tabPin.server !== this.currentServer && !this._hasManualFlag() &&
+          await this._hasPendingTarget(this.tabPin.server)) {
         if (await this.returnToPinnedServer()) return;
       }
+
+      // Arrived on a server after a manual switch - the flag has done its job
+      if (this.isServerPage) this._clearManualFlag();
 
       // Load reconnect target from chrome.storage (survives cross-subdomain redirect)
       await this.loadReconnectTarget();
@@ -3766,8 +3887,9 @@ const AFO_RECONNECT = {
           await this.handleMainPage(creds);
         } else {
           // Infer reconnect from recent saved state (catches server restart redirects
-          // where disconnect monitor didn't have time to save reconnect target)
-          const inferred = await this.inferReconnectFromState();
+          // where disconnect monitor didn't have time to save reconnect target).
+          // Not after a manual logout/switch - the fresh state is from leaving on purpose.
+          const inferred = !this._hasManualFlag() && await this.inferReconnectFromState();
           if (inferred) {
             console.log('[AFO_RECONNECT] On main page, inferred reconnect from recent state - initiating login...');
             this.isReconnecting = true;
@@ -3909,6 +4031,10 @@ const AFO_RECONNECT = {
       // Retry server select detection / proceed to server.
       const MAX_SERVER_ATTEMPTS = 8;
       for (let i = 0; i < MAX_SERVER_ATTEMPTS; i++) {
+        if (this._userAborted) {
+          console.log('[AFO_RECONNECT] Main page: user is choosing the server by hand - auto-login stopped');
+          return;
+        }
         // Check if we've already been redirected (no longer on main page)
         if (window.location.hostname !== 'kosmiczni.pl' && window.location.hostname !== 'www.kosmiczni.pl') {
           console.log('[AFO_RECONNECT] Already redirected to', window.location.hostname);
@@ -3948,7 +4074,7 @@ const AFO_RECONNECT = {
 
       // Last resort: logged in but never managed to leave the main page — force a
       // direct navigation to the target server (covers mobile edge cases entirely).
-      if (this.targetServer && loginDone &&
+      if (this.targetServer && loginDone && !this._userAborted &&
         (window.location.hostname === 'kosmiczni.pl' || window.location.hostname === 'www.kosmiczni.pl')) {
         this._showStatus('Wybór serwera nie wykryty — wchodzę bezpośrednio na /login/' + this.targetServer);
         window.location.href = 'https://kosmiczni.pl/login/' + this.targetServer;
@@ -3982,8 +4108,10 @@ const AFO_RECONNECT = {
     }
 
     // Never give up - retry after delay (both "not found" and error paths end up here)
+    if (this._userAborted) return;
     console.log('[AFO_RECONNECT] Retrying main page login in 15s...');
     await this.sleep(15000);
+    if (this._userAborted) return;
     return this.handleMainPage(creds);
   },
 
@@ -4193,7 +4321,7 @@ const AFO_RECONNECT = {
       // expires, the cookie does - and the cookie is what survives a tab that
       // gets restored or reopened).
       if (this.isServerPage && typeof GAME !== 'undefined' && GAME.server && GAME.char_id &&
-        Date.now() - ((this.tabPin && this.tabPin.at) || 0) > 5 * 60 * 1000) {
+          Date.now() - ((this.tabPin && this.tabPin.at) || 0) > 5 * 60 * 1000) {
         this._pinTab(GAME.server, GAME.char_id);
       }
 
@@ -4275,7 +4403,7 @@ const AFO_RECONNECT = {
         // char_id lost shortly after a link event = game-side reconnect dumped us on char select
         // (a manual "Zmień postać" has no preceding link event and is left alone)
         if (this._sawCharId && GAME.char_id === 0 && !linkDown &&
-          this._lastLinkEventAt && (now - this._lastLinkEventAt) < 120000) {
+            this._lastLinkEventAt && (now - this._lastLinkEventAt) < 120000) {
           if (!this._charLostSince) this._charLostSince = now;
           else if (now - this._charLostSince > 8000) {
             console.log('[AFO_RECONNECT] 🔴 Disconnect detected: char_id lost after game-side reconnect');
@@ -4298,6 +4426,7 @@ const AFO_RECONNECT = {
         // If the navigation got cancelled we're still alive in 10s - re-arm detectors.
         setTimeout(() => { window.__afoUnloading = false; }, 10000);
         if (!this.isServerPage) return;
+        const manual = !!window.__afoManualLeave;
         // NOT GAME.char_id: the game's own beforeunload (registered earlier) has
         // already disconnected the socket and zeroed char_id/pid by now.
         const id = this.getIdentity();
@@ -4311,11 +4440,13 @@ const AFO_RECONNECT = {
             // `modules:{}` — overwriting the last good state, so that nothing
             // restarts after an otherwise successful reconnect.
             if (typeof AFO_STATE_MANAGER.modulesPresent !== 'function' ||
-              AFO_STATE_MANAGER.modulesPresent()) {
+                AFO_STATE_MANAGER.modulesPresent()) {
               AFO_STATE_MANAGER.save(id);
             }
           }
-          if (typeof AFO_STORAGE !== 'undefined') {
+          // Leaving on purpose (server switch / logout): keep the module state,
+          // but no reconnect target and no pin back to this server.
+          if (!manual && typeof AFO_STORAGE !== 'undefined') {
             this._pinTab(id.server, id.charId);
             AFO_STORAGE.set({
               [this._targetKey(id.server)]: {
@@ -4361,7 +4492,7 @@ const AFO_RECONNECT = {
     // char_id is already 0 here). Don't rely only on beforeunload.
     try {
       if (typeof AFO_STATE_MANAGER !== 'undefined' &&
-        (typeof AFO_STATE_MANAGER.modulesPresent !== 'function' || AFO_STATE_MANAGER.modulesPresent())) {
+          (typeof AFO_STATE_MANAGER.modulesPresent !== 'function' || AFO_STATE_MANAGER.modulesPresent())) {
         const id = this.getIdentity();
         if (id) await AFO_STATE_MANAGER.save(id);
       }
@@ -4474,6 +4605,7 @@ const AFO_RECONNECT = {
   },
 
   async selectServer(server) {
+    if (this._userAborted) return;
     const serverSelect = document.getElementById('server_choose');
     const loginButton = document.getElementById('cg_login_button2');
 
@@ -4482,6 +4614,7 @@ const AFO_RECONNECT = {
       serverSelect.dispatchEvent(new Event('change', { bubbles: true }));
       console.log('[AFO_RECONNECT] Selected server', server, ', submitting...');
       await this.sleep(this.TIMING.SERVER_SELECT_WAIT);
+      if (this._userAborted) return;
       if (loginButton) loginButton.click();
       // Give the click a moment to trigger navigation
       await this.sleep(2500);
@@ -4492,7 +4625,8 @@ const AFO_RECONNECT = {
     // Robust fallback: if we're still on the main page (click didn't navigate — common
     // on mobile/touch), navigate directly the same way the game does on server select
     // (bigcode.html: window.location.href = GAME.main_page + '/login/' + server).
-    if (window.location.hostname === 'kosmiczni.pl' || window.location.hostname === 'www.kosmiczni.pl') {
+    if (!this._userAborted &&
+        (window.location.hostname === 'kosmiczni.pl' || window.location.hostname === 'www.kosmiczni.pl')) {
       console.log('[AFO_RECONNECT] Still on main page — navigating directly to /login/' + server);
       window.location.href = 'https://kosmiczni.pl/login/' + server;
     }
@@ -4577,7 +4711,7 @@ const AFO_RECONNECT = {
       if (kom) {
         const t = (kom.innerText || kom.textContent || '').toLowerCase();
         if (t.includes('uwierzytelnienie') || t.includes('sesja wygas') ||
-          t.includes('sesji nie') || t.includes('nie powiod')) {
+            t.includes('sesji nie') || t.includes('nie powiod')) {
           return true;
         }
       }
@@ -4605,7 +4739,7 @@ const AFO_RECONNECT = {
       if (kom) {
         const t = (kom.innerText || kom.textContent || '').toLowerCase();
         if (t.includes('uwierzytelnienie') || t.includes('sesja wygas') ||
-          t.includes('sesji nie') || t.includes('nie powiod')) {
+            t.includes('sesji nie') || t.includes('nie powiod')) {
           return true;
         }
       }
@@ -5771,8 +5905,8 @@ const ClickHandlersMixin = {
       const id = parseInt($(".quest_roll.option").attr("data-qb_id"));
       if (!id) return;
       const isActive = (mode === 1 && questRollActive1) ||
-        (mode === 2 && questRollActive2) ||
-        (mode === 3 && questRollActive3);
+                       (mode === 2 && questRollActive2) ||
+                       (mode === 3 && questRollActive3);
       if (isActive) {
         window.kwsClearRoll();
         return;
@@ -10189,7 +10323,7 @@ if (typeof GAME === 'undefined') {
       // No GAME.char_id > 0 check: client 2.9.x zeroes it on socket loss, which is
       // exactly when we get here. save() falls back to the remembered identity.
       if (typeof AFO_STATE_MANAGER !== 'undefined' &&
-        (typeof AFO_STATE_MANAGER.modulesPresent !== 'function' || AFO_STATE_MANAGER.modulesPresent())) {
+          (typeof AFO_STATE_MANAGER.modulesPresent !== 'function' || AFO_STATE_MANAGER.modulesPresent())) {
         await AFO_STATE_MANAGER.save();
       }
     } catch (e) { console.warn(TAG, 'state save failed:', e); }
@@ -10248,7 +10382,7 @@ if (typeof GAME === 'undefined') {
 
     // --- char lost after a game-side reconnect (not a manual "Zmień postać") ---
     if (W.wasLoggedIn && GAME.char_id === 0 && !linkDown &&
-      W.lastLinkEventAt && (now - W.lastLinkEventAt) < T.RECENT_LINK_EVENT_MS) {
+        W.lastLinkEventAt && (now - W.lastLinkEventAt) < T.RECENT_LINK_EVENT_MS) {
       if (!W.charLostSince) W.charLostSince = now;
       else if (now - W.charLostSince >= T.CHAR_LOST_MS) { hardRecover('char-lost'); return; }
     } else {
@@ -10319,98 +10453,98 @@ if (typeof GAME === 'undefined') {
 // Ball EXP grinder - auto-upgrade to fill exp bar.
 // Two modes: "Exp do NEXT" (stop at level) and "Exp non-stop".
 (function () {
-  'use strict';
+    'use strict';
 
-  const BALL_EXP = {
-    isRunning: false,
-    nonStop: false,
+    const BALL_EXP = {
+        isRunning: false,
+        nonStop: false,
 
-    async run() {
-      if (!BALL_MANAGER.acquire('exp')) return;
-      this.isRunning = true;
-      this._updateUI();
+        async run() {
+            if (!BALL_MANAGER.acquire('exp')) return;
+            this.isRunning = true;
+            this._updateUI();
 
-      try {
-        while (this.isRunning) {
-          GAME.emitOrder({ a: 45, type: 3, bid: GAME.ball_id });
-          const res = await BALL_RESPONSE.waitForResponse(10000);
-          if (!res || !this.isRunning) break;
+            try {
+                while (this.isRunning) {
+                    GAME.emitOrder({ a: 45, type: 3, bid: GAME.ball_id });
+                    const res = await BALL_RESPONSE.waitForResponse(10000);
+                    if (!res || !this.isRunning) break;
 
-          if (!this.nonStop && res.bd) {
-            const exp = parseInt(res.bd.exp) || 0;
-            const needed = parseInt(res.bd.next_lvl) || 0;
-            if (needed > 0 && exp >= needed) break;
-          }
+                    if (!this.nonStop && res.bd) {
+                        const exp = parseInt(res.bd.exp) || 0;
+                        const needed = parseInt(res.bd.next_lvl) || 0;
+                        if (needed > 0 && exp >= needed) break;
+                    }
+                }
+            } catch (e) {
+                console.warn('[BallExp] Error:', e.message);
+            }
+
+            this.isRunning = false;
+            this.nonStop = false;
+            BALL_MANAGER.release('exp');
+            this._updateUI();
+        },
+
+        stop() {
+            this.isRunning = false;
+            this.nonStop = false;
+            this._updateUI();
+        },
+
+        _updateUI() {
+            if (this.isRunning) {
+                $('#ss_lvlup_next').html('STOP');
+                $('#ss_lvlup_nonstop').html('STOP');
+            } else {
+                $('#ss_lvlup_next').html('Exp do NEXT');
+                $('#ss_lvlup_nonstop').html('Exp no stop');
+            }
+        },
+
+        _showButtons() {
+            const anchor = $('#soulstone_interface > div.pull-left.ball_stats > div > div.main_bar');
+            if (!$('#ss_lvlup_next').length) {
+                anchor.after('<button id="ss_lvlup_nonstop" class="btn_small_gold option" data-option="ss_lvlup_nonstop">Exp no stop</button>');
+                anchor.after('<button id="ss_lvlup_next" class="btn_small_gold option" data-option="ss_lvlup_next">Exp do NEXT</button>');
+            }
+        },
+
+        _hideButtons() {
+            $('#ss_lvlup_next').remove();
+            $('#ss_lvlup_nonstop').remove();
         }
-      } catch (e) {
-        console.warn('[BallExp] Error:', e.message);
-      }
+    };
 
-      this.isRunning = false;
-      this.nonStop = false;
-      BALL_MANAGER.release('exp');
-      this._updateUI();
-    },
+    window.BALL_EXP = BALL_EXP;
 
-    stop() {
-      this.isRunning = false;
-      this.nonStop = false;
-      this._updateUI();
-    },
-
-    _updateUI() {
-      if (this.isRunning) {
-        $('#ss_lvlup_next').html('STOP');
-        $('#ss_lvlup_nonstop').html('STOP');
-      } else {
-        $('#ss_lvlup_next').html('Exp do NEXT');
-        $('#ss_lvlup_nonstop').html('Exp no stop');
-      }
-    },
-
-    _showButtons() {
-      const anchor = $('#soulstone_interface > div.pull-left.ball_stats > div > div.main_bar');
-      if (!$('#ss_lvlup_next').length) {
-        anchor.after('<button id="ss_lvlup_nonstop" class="btn_small_gold option" data-option="ss_lvlup_nonstop">Exp no stop</button>');
-        anchor.after('<button id="ss_lvlup_next" class="btn_small_gold option" data-option="ss_lvlup_next">Exp do NEXT</button>');
-      }
-    },
-
-    _hideButtons() {
-      $('#ss_lvlup_next').remove();
-      $('#ss_lvlup_nonstop').remove();
+    // Guard against missing jQuery (main page, auth pages don't have game's jQuery)
+    if (typeof $ !== 'undefined') {
+        // UI event handlers
+        $('body').on('click', 'button[data-option="ss_page"][data-page="upgrade"]', () => {
+            BALL_EXP._showButtons();
+        });
+        $('body').on('click', 'button[data-option="ss_page"][data-page="reset"], #soulstone_interface .closeicon', () => {
+            if (BALL_EXP.isRunning) BALL_EXP.stop();
+            BALL_EXP._hideButtons();
+        });
+        $('body').on('click', '#ss_lvlup_next', () => {
+            if (BALL_EXP.isRunning) {
+                BALL_EXP.stop();
+            } else {
+                BALL_EXP.nonStop = false;
+                BALL_EXP.run();
+            }
+        });
+        $('body').on('click', '#ss_lvlup_nonstop', () => {
+            if (BALL_EXP.isRunning) {
+                BALL_EXP.stop();
+            } else {
+                BALL_EXP.nonStop = true;
+                BALL_EXP.run();
+            }
+        });
     }
-  };
-
-  window.BALL_EXP = BALL_EXP;
-
-  // Guard against missing jQuery (main page, auth pages don't have game's jQuery)
-  if (typeof $ !== 'undefined') {
-    // UI event handlers
-    $('body').on('click', 'button[data-option="ss_page"][data-page="upgrade"]', () => {
-      BALL_EXP._showButtons();
-    });
-    $('body').on('click', 'button[data-option="ss_page"][data-page="reset"], #soulstone_interface .closeicon', () => {
-      if (BALL_EXP.isRunning) BALL_EXP.stop();
-      BALL_EXP._hideButtons();
-    });
-    $('body').on('click', '#ss_lvlup_next', () => {
-      if (BALL_EXP.isRunning) {
-        BALL_EXP.stop();
-      } else {
-        BALL_EXP.nonStop = false;
-        BALL_EXP.run();
-      }
-    });
-    $('body').on('click', '#ss_lvlup_nonstop', () => {
-      if (BALL_EXP.isRunning) {
-        BALL_EXP.stop();
-      } else {
-        BALL_EXP.nonStop = true;
-        BALL_EXP.run();
-      }
-    });
-  }
 })();
 
 
@@ -10418,135 +10552,135 @@ if (typeof GAME === 'undefined') {
 // Ball stat upgrader - auto-upgrade with checkbox-based stat selection.
 // Accepts upgrades when sum of selected stat changes >= 0.
 (function () {
-  'use strict';
+    'use strict';
 
-  const BALL_UPGRADE = {
-    isRunning: false,
-    bonuses: [],
+    const BALL_UPGRADE = {
+        isRunning: false,
+        bonuses: [],
 
-    async run() {
-      if (!BALL_MANAGER.acquire('upgrade')) return;
-      this.isRunning = true;
-      this._updateUI();
-      this._disableCheckboxes(true);
+        async run() {
+            if (!BALL_MANAGER.acquire('upgrade')) return;
+            this.isRunning = true;
+            this._updateUI();
+            this._disableCheckboxes(true);
 
-      try {
-        while (this.isRunning) {
-          // Read which stats user wants to track
-          this._markBonuses();
-          if (this.bonuses.length === 0 || this.bonuses.every(v => v === false)) {
-            GAME.komunikat('[Kula] Zaznacz przynajmniej jeden stat!');
-            break;
-          }
+            try {
+                while (this.isRunning) {
+                    // Read which stats user wants to track
+                    this._markBonuses();
+                    if (this.bonuses.length === 0 || this.bonuses.every(v => v === false)) {
+                        GAME.komunikat('[Kula] Zaznacz przynajmniej jeden stat!');
+                        break;
+                    }
 
-          // Evaluate current upgrade offer
-          const shouldAccept = this._evaluateBonuses();
-          if (shouldAccept) {
-            GAME.emitOrder({ a: 45, type: 5, bid: GAME.ball_id });
-            await this._delay(300);
-          }
+                    // Evaluate current upgrade offer
+                    const shouldAccept = this._evaluateBonuses();
+                    if (shouldAccept) {
+                        GAME.emitOrder({ a: 45, type: 5, bid: GAME.ball_id });
+                        await this._delay(300);
+                    }
 
-          // Request next upgrade
-          GAME.emitOrder({ a: 45, type: 3, bid: GAME.ball_id });
-          const res = await BALL_RESPONSE.waitForResponse(10000);
-          if (!res || !this.isRunning) break;
+                    // Request next upgrade
+                    GAME.emitOrder({ a: 45, type: 3, bid: GAME.ball_id });
+                    const res = await BALL_RESPONSE.waitForResponse(10000);
+                    if (!res || !this.isRunning) break;
+                }
+            } catch (e) {
+                console.warn('[BallUpgrade] Error:', e.message);
+            }
+
+            this.isRunning = false;
+            BALL_MANAGER.release('upgrade');
+            this._disableCheckboxes(false);
+            this._updateUI();
+        },
+
+        stop() {
+            this.isRunning = false;
+            this._disableCheckboxes(false);
+            this._updateUI();
+        },
+
+        _markBonuses() {
+            this.bonuses = [];
+            $('.ball_stats.stat_page tr[id]:not([style*="display: none"])').each((index) => {
+                const cb = $(`#bon${index + 1}_upgrade`)[0];
+                this.bonuses.push(cb ? cb.checked : false);
+            });
+        },
+
+        _evaluateBonuses() {
+            let sum = 0;
+            this.bonuses.forEach((shouldInclude, index) => {
+                if (shouldInclude) {
+                    sum += parseFloat($(`#ss_change_${index + 1}`).text()) || 0;
+                }
+            });
+            return sum >= 0;
+        },
+
+        _disableCheckboxes(disabled) {
+            $('.ball_stats.stat_page input[type=checkbox]').prop('disabled', disabled);
+        },
+
+        _updateUI() {
+            const btn = $('button[data-option="ss_upgrade_all"]');
+            btn.html(this.isRunning ? 'STOP' : 'Ulepszaj wszystkie');
+        },
+
+        _showCheckboxes() {
+            $('.ball_stats.stat_page tr[id]:not([style*="display: none"])').each(function (index) {
+                if (!$(`#bon${index + 1}_upgrade`).length) {
+                    $(`#stat${index + 1}_bon`).after(
+                        `<input type="checkbox" id="bon${index + 1}_upgrade" value="${index + 1}">`
+                    );
+                }
+            });
+        },
+
+        _hideCheckboxes() {
+            $('.ball_stats.stat_page input[type=checkbox]').remove();
+        },
+
+        _showButton() {
+            if (!$('button[data-option="ss_upgrade_all"]').length) {
+                $('#ss_page_upgrade > button').after(
+                    '<button class="newBtn option" data-option="ss_upgrade_all">Ulepszaj wszystkie</button>'
+                );
+            }
+        },
+
+        _hideButton() {
+            $('button[data-option="ss_upgrade_all"]').remove();
+        },
+
+        _delay(ms) {
+            return new Promise(r => setTimeout(r, ms));
         }
-      } catch (e) {
-        console.warn('[BallUpgrade] Error:', e.message);
-      }
+    };
 
-      this.isRunning = false;
-      BALL_MANAGER.release('upgrade');
-      this._disableCheckboxes(false);
-      this._updateUI();
-    },
+    window.BALL_UPGRADE = BALL_UPGRADE;
 
-    stop() {
-      this.isRunning = false;
-      this._disableCheckboxes(false);
-      this._updateUI();
-    },
-
-    _markBonuses() {
-      this.bonuses = [];
-      $('.ball_stats.stat_page tr[id]:not([style*="display: none"])').each((index) => {
-        const cb = $(`#bon${index + 1}_upgrade`)[0];
-        this.bonuses.push(cb ? cb.checked : false);
-      });
-    },
-
-    _evaluateBonuses() {
-      let sum = 0;
-      this.bonuses.forEach((shouldInclude, index) => {
-        if (shouldInclude) {
-          sum += parseFloat($(`#ss_change_${index + 1}`).text()) || 0;
-        }
-      });
-      return sum >= 0;
-    },
-
-    _disableCheckboxes(disabled) {
-      $('.ball_stats.stat_page input[type=checkbox]').prop('disabled', disabled);
-    },
-
-    _updateUI() {
-      const btn = $('button[data-option="ss_upgrade_all"]');
-      btn.html(this.isRunning ? 'STOP' : 'Ulepszaj wszystkie');
-    },
-
-    _showCheckboxes() {
-      $('.ball_stats.stat_page tr[id]:not([style*="display: none"])').each(function (index) {
-        if (!$(`#bon${index + 1}_upgrade`).length) {
-          $(`#stat${index + 1}_bon`).after(
-            `<input type="checkbox" id="bon${index + 1}_upgrade" value="${index + 1}">`
-          );
-        }
-      });
-    },
-
-    _hideCheckboxes() {
-      $('.ball_stats.stat_page input[type=checkbox]').remove();
-    },
-
-    _showButton() {
-      if (!$('button[data-option="ss_upgrade_all"]').length) {
-        $('#ss_page_upgrade > button').after(
-          '<button class="newBtn option" data-option="ss_upgrade_all">Ulepszaj wszystkie</button>'
-        );
-      }
-    },
-
-    _hideButton() {
-      $('button[data-option="ss_upgrade_all"]').remove();
-    },
-
-    _delay(ms) {
-      return new Promise(r => setTimeout(r, ms));
+    // Guard against missing jQuery (main page, auth pages don't have game's jQuery)
+    if (typeof $ !== 'undefined') {
+        // UI event handlers
+        $('body').on('click', 'button[data-option="ss_page"][data-page="upgrade"]', () => {
+            BALL_UPGRADE._showCheckboxes();
+            BALL_UPGRADE._showButton();
+        });
+        $('body').on('click', 'button[data-option="ss_page"][data-page="reset"], #soulstone_interface .closeicon', () => {
+            if (BALL_UPGRADE.isRunning) BALL_UPGRADE.stop();
+            BALL_UPGRADE._hideCheckboxes();
+            BALL_UPGRADE._hideButton();
+        });
+        $('body').on('click', 'button[data-option="ss_upgrade_all"]', () => {
+            if (BALL_UPGRADE.isRunning) {
+                BALL_UPGRADE.stop();
+            } else {
+                BALL_UPGRADE.run();
+            }
+        });
     }
-  };
-
-  window.BALL_UPGRADE = BALL_UPGRADE;
-
-  // Guard against missing jQuery (main page, auth pages don't have game's jQuery)
-  if (typeof $ !== 'undefined') {
-    // UI event handlers
-    $('body').on('click', 'button[data-option="ss_page"][data-page="upgrade"]', () => {
-      BALL_UPGRADE._showCheckboxes();
-      BALL_UPGRADE._showButton();
-    });
-    $('body').on('click', 'button[data-option="ss_page"][data-page="reset"], #soulstone_interface .closeicon', () => {
-      if (BALL_UPGRADE.isRunning) BALL_UPGRADE.stop();
-      BALL_UPGRADE._hideCheckboxes();
-      BALL_UPGRADE._hideButton();
-    });
-    $('body').on('click', 'button[data-option="ss_upgrade_all"]', () => {
-      if (BALL_UPGRADE.isRunning) {
-        BALL_UPGRADE.stop();
-      } else {
-        BALL_UPGRADE.run();
-      }
-    });
-  }
 })();
 
 
@@ -16978,7 +17112,7 @@ if (typeof $ !== 'undefined') new cardPackOpener();
 
     try {
       console.log('[KuklaGuardian] Loading balls data (no page switch)');
-      GAME.emitOrder({ a: 33, type: 0 });
+      GAME.emitOrder({a: 33, type: 0});
 
       await delay(KUKLA_GUARDIAN.pageLoadDelay);
 
