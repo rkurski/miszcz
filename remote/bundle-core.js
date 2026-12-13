@@ -438,6 +438,104 @@ getCharacters();
 })();
 
 
+// ========== remote/features/mobileZoom.js ==========
+/**
+ * Mobile Zoom Fix (Android APK / mobile browsers)
+ *
+ * Problem: after login the game page uses `<meta name="viewport" content="width=1600, initial-scale=1">`
+ * (classic layout, see game's /js/layout.js). On a ~400px wide phone this opens the 1600px layout at
+ * scale 1.0 = ~4x zoomed in, and pinch-to-zoom out is not usable. The login page uses width=device-width,
+ * which is why zoom works fine there.
+ *
+ * Fix: on mobile rewrite the viewport so the classic layout starts fitted to screen width and pinch zoom
+ * is explicitly allowed (min = fit, max = 5x). Modern layout (width=device-width) only gets the zoom range
+ * unlocked. layout.js rewrites the meta when the player switches "Układ gry" - a MutationObserver re-applies.
+ *
+ * Debug: KWS_MOBILE_ZOOM.status(), KWS_MOBILE_ZOOM.disable() / enable() (persisted in localStorage).
+ */
+(function () {
+  'use strict';
+  if (window.KWS_MOBILE_ZOOM) return;
+
+  const OFF_KEY = 'kws_mobile_zoom_off';
+  const MAX_SCALE = 5;
+  const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+
+  let meta = null;
+  let original = null;   // viewport as set by the game (before our patch)
+  let applied = null;    // last content we wrote (to ignore our own mutations)
+  let lastFit = null;
+
+  const isDisabled = () => {
+    try { return localStorage.getItem(OFF_KEY) === '1'; } catch (e) { return false; }
+  };
+
+  // Current screen width in CSS px (orientation aware)
+  function screenWidth() {
+    const portrait = window.matchMedia && window.matchMedia('(orientation: portrait)').matches;
+    const a = screen.width, b = screen.height;
+    return portrait ? Math.min(a, b) : Math.max(a, b);
+  }
+
+  function buildContent(gameContent) {
+    const m = /(?:^|,)\s*width\s*=\s*(\d+)/i.exec(gameContent || '');
+    if (m) {
+      // Classic fixed-width layout: start fitted to screen width
+      const layoutWidth = parseInt(m[1], 10);
+      const fit = Math.min(1, +(screenWidth() / layoutWidth).toFixed(4));
+      lastFit = fit;
+      return `width=${layoutWidth}, initial-scale=${fit}, minimum-scale=${fit}, maximum-scale=${MAX_SCALE}, user-scalable=yes`;
+    }
+    // Modern / device-width layout: keep it, just unlock the zoom range
+    lastFit = null;
+    return `width=device-width, initial-scale=1, minimum-scale=0.25, maximum-scale=${MAX_SCALE}, user-scalable=yes`;
+  }
+
+  function apply(force) {
+    if (!meta || isDisabled()) return;
+    const current = meta.getAttribute('content') || '';
+    if (!force && current === applied) return;
+    if (current !== applied) original = current; // game (layout.js) wrote a new value
+    const next = buildContent(original);
+    if (next === current) { applied = current; return; }
+    applied = next;
+    meta.setAttribute('content', next);
+    console.log('[MobileZoom] viewport:', original, '->', next);
+  }
+
+  function init() {
+    meta = document.querySelector('meta[name="viewport"]');
+    if (!meta) return;
+    apply(true);
+    // layout.js changes the meta when "Układ gry" (classic/modern) is switched
+    new MutationObserver(() => apply(false))
+      .observe(meta, { attributes: true, attributeFilter: ['content'] });
+    // Re-fit after rotation (classic layout only)
+    window.addEventListener('orientationchange', () => setTimeout(() => {
+      if (lastFit !== null) apply(true);
+    }, 300));
+  }
+
+  window.KWS_MOBILE_ZOOM = {
+    status() {
+      return { mobile: isMobile, disabled: isDisabled(), original, applied, fit: lastFit, screen: screenWidth() };
+    },
+    disable() {
+      try { localStorage.setItem(OFF_KEY, '1'); } catch (e) {}
+      if (meta && original !== null) { applied = original; meta.setAttribute('content', original); }
+    },
+    enable() {
+      try { localStorage.removeItem(OFF_KEY); } catch (e) {}
+      apply(true);
+    }
+  };
+
+  if (!isMobile) return;
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();
+
+
 // ========== remote/reconnect/storage.js ==========
 /**
  * ============================================================================
@@ -3540,6 +3638,121 @@ const AFO_RECONNECT = {
     return pin;
   },
 
+  _clearPin() {
+    try { if ((window.name || '').startsWith(this.PIN_TAG)) window.name = ''; } catch (e) { /* ignore */ }
+    try {
+      document.cookie = this.PIN_COOKIE + '=; domain=.kosmiczni.pl; path=/; max-age=0; SameSite=Lax';
+    } catch (e) { /* ignore */ }
+    this.tabPin = null;
+  },
+
+  // ============================================
+  // MANUAL SERVER SWITCH - the player left on purpose
+  // ============================================
+  //
+  // Without this, every unload of a server page (beforeunload) saved a
+  // reconnect target + pin for that server. A player switching s1 -> s20 by
+  // hand (in-game server select, "Wyloguj", or server select on the main
+  // page) was then dragged back to s1: the main page auto-logged into s1
+  // within 4s, and an arrival on s20 was "corrected" back to s1.
+  // Only TRUSTED (real user) events count - our own selectServer() dispatches
+  // synthetic events.
+
+  MANUAL_COOKIE: 'afo_manual',
+  MANUAL_TTL: 10 * 60,
+
+  _hasManualFlag() {
+    try { return /(?:^|;\s*)afo_manual=1/.test(document.cookie); } catch (e) { return false; }
+  },
+
+  _clearManualFlag() {
+    try {
+      document.cookie = this.MANUAL_COOKIE + '=; domain=.kosmiczni.pl; path=/; max-age=0; SameSite=Lax';
+    } catch (e) { /* ignore */ }
+  },
+
+  /**
+   * @param {number|null} fromServer - server whose pending reconnect is dropped
+   * @param {number|null} toServer - server the player chose (null = logout)
+   */
+  _markManualSwitch(fromServer, toServer, why) {
+    window.__afoManualLeave = true;
+    this._userAborted = true;
+    this.isReconnecting = false;
+    this.targetServer = toServer || null;
+    this.targetCharId = null;
+    this.savedStateToRestore = null;
+    console.log('[AFO_RECONNECT] Manual server switch (' + why + '): s' + fromServer + ' -> '
+      + (toServer ? 's' + toServer : 'logout') + ' - dropping auto-reconnect for this tab');
+
+    // Synchronous parts first - the game navigates right after this event
+    if (toServer) this.tabPin = this._writePin(toServer, null, null);
+    else this._clearPin();
+    try {
+      document.cookie = this.MANUAL_COOKIE + '=1; domain=.kosmiczni.pl; path=/; max-age='
+        + this.MANUAL_TTL + '; SameSite=Lax';
+    } catch (e) { /* ignore */ }
+
+    if (fromServer && fromServer !== toServer && typeof AFO_STORAGE !== 'undefined') {
+      try { AFO_STORAGE.remove(this._targetKey(fromServer)); } catch (e) { /* ignore */ }
+    }
+    this._showStatus(toServer
+      ? 'Ręczna zmiana serwera na s' + toServer + ' — auto-reconnect przepięty'
+      : 'Wylogowano ręcznie — auto-reconnect wyłączony dla tej karty');
+  },
+
+  _bindManualIntent() {
+    if (this._manualBound) return;
+    this._manualBound = true;
+
+    if (this.isServerPage) {
+      // In-game server select (game: location = main_page + '/login/' + val)
+      document.addEventListener('change', (e) => {
+        if (!e.isTrusted || !e.target || e.target.id !== 'available_servers') return;
+        const to = parseInt(e.target.value);
+        if (to && to !== this.currentServer) this._markManualSwitch(this.currentServer, to, 'wybór serwera w grze');
+      }, true);
+      // "Wyloguj" (also the logout button in game error dialogs)
+      document.addEventListener('click', (e) => {
+        if (!e.isTrusted || !e.target || !e.target.closest) return;
+        if (e.target.closest('[data-option="logout"]')) {
+          this._markManualSwitch(this.currentServer, null, 'wylogowanie');
+        }
+      }, true);
+    }
+
+    if (this.isMainPage) {
+      const pinned = () => (this.tabPin ? this.tabPin.server : this.targetServer);
+      // Touching the server select area = the player is choosing by hand: stop the
+      // auto-login countdown immediately, before it navigates somewhere else.
+      const onTouch = (e) => {
+        if (!e.isTrusted || !e.target || !e.target.closest) return;
+        if (!e.target.closest('#logged_id, #server_choose, #cg_login_button2')) return;
+        if (this.isReconnecting && !this._userAborted) {
+          this._userAborted = true;
+          console.log('[AFO_RECONNECT] User touched server select - auto-login paused');
+          this._showStatus('Auto-reconnect wstrzymany — wybierasz serwer ręcznie');
+        }
+      };
+      document.addEventListener('pointerdown', onTouch, true);
+      document.addEventListener('touchstart', onTouch, { capture: true, passive: true });
+
+      const onChoose = () => {
+        const sel = document.getElementById('server_choose');
+        const to = sel ? parseInt(sel.value) : null;
+        if (!to) return;
+        const from = pinned();
+        if (from !== to) this._markManualSwitch(from, to, 'wybór serwera na stronie głównej');
+      };
+      document.addEventListener('change', (e) => {
+        if (e.isTrusted && e.target && e.target.id === 'server_choose') onChoose();
+      }, true);
+      document.addEventListener('click', (e) => {
+        if (e.isTrusted && e.target && e.target.id === 'cg_login_button2') onChoose();
+      }, true);
+    }
+  },
+
   /** Pin this tab, keeping the counters when the server doesn't change. */
   _pinTab(server, charId) {
     const prev = this._readPin(false);
@@ -3577,6 +3790,7 @@ const AFO_RECONNECT = {
 
     // Detect page context
     this.detectPageContext();
+    this._bindManualIntent();
 
     // Start after brief delay to let page load
     setTimeout(() => {
@@ -3598,7 +3812,9 @@ const AFO_RECONNECT = {
       // First time this tab sees a server page: pin it from the URL. If a pin
       // already exists we leave it alone - a mismatch means we landed on the
       // wrong server and start() sends us back.
-      if (this.currentServer && !this._readPin(false)) {
+      // Same when the player just switched servers by hand (afo_manual cookie):
+      // they came here on purpose, so this tab now belongs to this server.
+      if (this.currentServer && (!this._readPin(false) || this._hasManualFlag())) {
         this._pinTab(this.currentServer, null);
       }
     }
@@ -3632,10 +3848,13 @@ const AFO_RECONNECT = {
       // the pinned server is still pending - otherwise the user simply switched
       // servers in this tab by hand and must not be dragged back.
       if (this.isServerPage && this.tabPin && this.currentServer &&
-          this.tabPin.server !== this.currentServer &&
+          this.tabPin.server !== this.currentServer && !this._hasManualFlag() &&
           await this._hasPendingTarget(this.tabPin.server)) {
         if (await this.returnToPinnedServer()) return;
       }
+
+      // Arrived on a server after a manual switch - the flag has done its job
+      if (this.isServerPage) this._clearManualFlag();
 
       // Load reconnect target from chrome.storage (survives cross-subdomain redirect)
       await this.loadReconnectTarget();
@@ -3668,8 +3887,9 @@ const AFO_RECONNECT = {
           await this.handleMainPage(creds);
         } else {
           // Infer reconnect from recent saved state (catches server restart redirects
-          // where disconnect monitor didn't have time to save reconnect target)
-          const inferred = await this.inferReconnectFromState();
+          // where disconnect monitor didn't have time to save reconnect target).
+          // Not after a manual logout/switch - the fresh state is from leaving on purpose.
+          const inferred = !this._hasManualFlag() && await this.inferReconnectFromState();
           if (inferred) {
             console.log('[AFO_RECONNECT] On main page, inferred reconnect from recent state - initiating login...');
             this.isReconnecting = true;
@@ -3811,6 +4031,10 @@ const AFO_RECONNECT = {
       // Retry server select detection / proceed to server.
       const MAX_SERVER_ATTEMPTS = 8;
       for (let i = 0; i < MAX_SERVER_ATTEMPTS; i++) {
+        if (this._userAborted) {
+          console.log('[AFO_RECONNECT] Main page: user is choosing the server by hand - auto-login stopped');
+          return;
+        }
         // Check if we've already been redirected (no longer on main page)
         if (window.location.hostname !== 'kosmiczni.pl' && window.location.hostname !== 'www.kosmiczni.pl') {
           console.log('[AFO_RECONNECT] Already redirected to', window.location.hostname);
@@ -3850,7 +4074,7 @@ const AFO_RECONNECT = {
 
       // Last resort: logged in but never managed to leave the main page — force a
       // direct navigation to the target server (covers mobile edge cases entirely).
-      if (this.targetServer && loginDone &&
+      if (this.targetServer && loginDone && !this._userAborted &&
         (window.location.hostname === 'kosmiczni.pl' || window.location.hostname === 'www.kosmiczni.pl')) {
         this._showStatus('Wybór serwera nie wykryty — wchodzę bezpośrednio na /login/' + this.targetServer);
         window.location.href = 'https://kosmiczni.pl/login/' + this.targetServer;
@@ -3884,8 +4108,10 @@ const AFO_RECONNECT = {
     }
 
     // Never give up - retry after delay (both "not found" and error paths end up here)
+    if (this._userAborted) return;
     console.log('[AFO_RECONNECT] Retrying main page login in 15s...');
     await this.sleep(15000);
+    if (this._userAborted) return;
     return this.handleMainPage(creds);
   },
 
@@ -4200,6 +4426,7 @@ const AFO_RECONNECT = {
         // If the navigation got cancelled we're still alive in 10s - re-arm detectors.
         setTimeout(() => { window.__afoUnloading = false; }, 10000);
         if (!this.isServerPage) return;
+        const manual = !!window.__afoManualLeave;
         // NOT GAME.char_id: the game's own beforeunload (registered earlier) has
         // already disconnected the socket and zeroed char_id/pid by now.
         const id = this.getIdentity();
@@ -4217,7 +4444,9 @@ const AFO_RECONNECT = {
               AFO_STATE_MANAGER.save(id);
             }
           }
-          if (typeof AFO_STORAGE !== 'undefined') {
+          // Leaving on purpose (server switch / logout): keep the module state,
+          // but no reconnect target and no pin back to this server.
+          if (!manual && typeof AFO_STORAGE !== 'undefined') {
             this._pinTab(id.server, id.charId);
             AFO_STORAGE.set({
               [this._targetKey(id.server)]: {
@@ -4376,6 +4605,7 @@ const AFO_RECONNECT = {
   },
 
   async selectServer(server) {
+    if (this._userAborted) return;
     const serverSelect = document.getElementById('server_choose');
     const loginButton = document.getElementById('cg_login_button2');
 
@@ -4384,6 +4614,7 @@ const AFO_RECONNECT = {
       serverSelect.dispatchEvent(new Event('change', { bubbles: true }));
       console.log('[AFO_RECONNECT] Selected server', server, ', submitting...');
       await this.sleep(this.TIMING.SERVER_SELECT_WAIT);
+      if (this._userAborted) return;
       if (loginButton) loginButton.click();
       // Give the click a moment to trigger navigation
       await this.sleep(2500);
@@ -4394,7 +4625,8 @@ const AFO_RECONNECT = {
     // Robust fallback: if we're still on the main page (click didn't navigate — common
     // on mobile/touch), navigate directly the same way the game does on server select
     // (bigcode.html: window.location.href = GAME.main_page + '/login/' + server).
-    if (window.location.hostname === 'kosmiczni.pl' || window.location.hostname === 'www.kosmiczni.pl') {
+    if (!this._userAborted &&
+        (window.location.hostname === 'kosmiczni.pl' || window.location.hostname === 'www.kosmiczni.pl')) {
       console.log('[AFO_RECONNECT] Still on main page — navigating directly to /login/' + server);
       window.location.href = 'https://kosmiczni.pl/login/' + server;
     }
@@ -7511,7 +7743,7 @@ function setupGameOverrides() {
     qaction_bind();
     main_ekw_item_bind();
     tooltip_bind();
-    if (res.q_step.want.riddle) {
+    if (res.q_step.want && res.q_step.want.riddle) {
       kws.solveRiddle(res.q_step.want.riddle);
     }
     // --- AUTO ROLL: sync reaction to quest re-render (RTT-bound, no artificial delay)
@@ -8957,12 +9189,38 @@ if (typeof GAME === 'undefined') {
         });
       }
       solveRiddle(r_id) {
-        let riddle = this.riddles.find((r) => r.id == r_id);
+        let riddle = (this.riddles || []).find((r) => r.id == r_id);
         if (riddle) {
           $("input[id=quest_riddle]").val(riddle.answer);
         } else {
           console.log('riddle id: ', r_id)
         }
+        this.showRiddleBadge(r_id, !!riddle);
+      }
+      // Riddle ID badge under the answer input - lets players report unknown riddles (click = copy)
+      showRiddleBadge(r_id, known) {
+        const $input = $("input[id=quest_riddle]");
+        if (!$input.length) return;
+        $input.siblings('.kws_riddle_badge').remove();
+        const color = known ? '#3ecf5e' : '#ff8c42';
+        const status = known ? 'w bazie' : 'BRAK w bazie - kliknij, skopiuj i wyślij';
+        const $badge = $(`<div class="kws_riddle_badge" title="Kliknij, aby skopiować ID"
+          style="display:block;margin:4px 0;padding:2px 8px;width:fit-content;cursor:pointer;user-select:all;
+          font-size:11px;border:1px solid ${color};border-radius:10px;color:${color};background:rgba(0,0,0,.45);">
+          Riddle ID: <b>${r_id}</b> · ${status}</div>`);
+        $badge.on('click', (e) => {
+          e.stopPropagation();
+          const text = String(r_id);
+          const done = () => {
+            const prev = $badge.html();
+            $badge.html(`Skopiowano ID: <b>${r_id}</b>`);
+            setTimeout(() => $badge.html(prev), 1200);
+          };
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(done).catch(() => { });
+          }
+        });
+        $badge.insertAfter($input.next('button[data-option=quest_riddle]').length ? $input.next('button[data-option=quest_riddle]') : $input);
       }
       getSettings() {
         let settings = JSON.parse(localStorage.getItem("kws_settings"));

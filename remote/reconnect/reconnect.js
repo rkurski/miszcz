@@ -167,6 +167,121 @@ const AFO_RECONNECT = {
     return pin;
   },
 
+  _clearPin() {
+    try { if ((window.name || '').startsWith(this.PIN_TAG)) window.name = ''; } catch (e) { /* ignore */ }
+    try {
+      document.cookie = this.PIN_COOKIE + '=; domain=.kosmiczni.pl; path=/; max-age=0; SameSite=Lax';
+    } catch (e) { /* ignore */ }
+    this.tabPin = null;
+  },
+
+  // ============================================
+  // MANUAL SERVER SWITCH - the player left on purpose
+  // ============================================
+  //
+  // Without this, every unload of a server page (beforeunload) saved a
+  // reconnect target + pin for that server. A player switching s1 -> s20 by
+  // hand (in-game server select, "Wyloguj", or server select on the main
+  // page) was then dragged back to s1: the main page auto-logged into s1
+  // within 4s, and an arrival on s20 was "corrected" back to s1.
+  // Only TRUSTED (real user) events count - our own selectServer() dispatches
+  // synthetic events.
+
+  MANUAL_COOKIE: 'afo_manual',
+  MANUAL_TTL: 10 * 60,
+
+  _hasManualFlag() {
+    try { return /(?:^|;\s*)afo_manual=1/.test(document.cookie); } catch (e) { return false; }
+  },
+
+  _clearManualFlag() {
+    try {
+      document.cookie = this.MANUAL_COOKIE + '=; domain=.kosmiczni.pl; path=/; max-age=0; SameSite=Lax';
+    } catch (e) { /* ignore */ }
+  },
+
+  /**
+   * @param {number|null} fromServer - server whose pending reconnect is dropped
+   * @param {number|null} toServer - server the player chose (null = logout)
+   */
+  _markManualSwitch(fromServer, toServer, why) {
+    window.__afoManualLeave = true;
+    this._userAborted = true;
+    this.isReconnecting = false;
+    this.targetServer = toServer || null;
+    this.targetCharId = null;
+    this.savedStateToRestore = null;
+    console.log('[AFO_RECONNECT] Manual server switch (' + why + '): s' + fromServer + ' -> '
+      + (toServer ? 's' + toServer : 'logout') + ' - dropping auto-reconnect for this tab');
+
+    // Synchronous parts first - the game navigates right after this event
+    if (toServer) this.tabPin = this._writePin(toServer, null, null);
+    else this._clearPin();
+    try {
+      document.cookie = this.MANUAL_COOKIE + '=1; domain=.kosmiczni.pl; path=/; max-age='
+        + this.MANUAL_TTL + '; SameSite=Lax';
+    } catch (e) { /* ignore */ }
+
+    if (fromServer && fromServer !== toServer && typeof AFO_STORAGE !== 'undefined') {
+      try { AFO_STORAGE.remove(this._targetKey(fromServer)); } catch (e) { /* ignore */ }
+    }
+    this._showStatus(toServer
+      ? 'Ręczna zmiana serwera na s' + toServer + ' — auto-reconnect przepięty'
+      : 'Wylogowano ręcznie — auto-reconnect wyłączony dla tej karty');
+  },
+
+  _bindManualIntent() {
+    if (this._manualBound) return;
+    this._manualBound = true;
+
+    if (this.isServerPage) {
+      // In-game server select (game: location = main_page + '/login/' + val)
+      document.addEventListener('change', (e) => {
+        if (!e.isTrusted || !e.target || e.target.id !== 'available_servers') return;
+        const to = parseInt(e.target.value);
+        if (to && to !== this.currentServer) this._markManualSwitch(this.currentServer, to, 'wybór serwera w grze');
+      }, true);
+      // "Wyloguj" (also the logout button in game error dialogs)
+      document.addEventListener('click', (e) => {
+        if (!e.isTrusted || !e.target || !e.target.closest) return;
+        if (e.target.closest('[data-option="logout"]')) {
+          this._markManualSwitch(this.currentServer, null, 'wylogowanie');
+        }
+      }, true);
+    }
+
+    if (this.isMainPage) {
+      const pinned = () => (this.tabPin ? this.tabPin.server : this.targetServer);
+      // Touching the server select area = the player is choosing by hand: stop the
+      // auto-login countdown immediately, before it navigates somewhere else.
+      const onTouch = (e) => {
+        if (!e.isTrusted || !e.target || !e.target.closest) return;
+        if (!e.target.closest('#logged_id, #server_choose, #cg_login_button2')) return;
+        if (this.isReconnecting && !this._userAborted) {
+          this._userAborted = true;
+          console.log('[AFO_RECONNECT] User touched server select - auto-login paused');
+          this._showStatus('Auto-reconnect wstrzymany — wybierasz serwer ręcznie');
+        }
+      };
+      document.addEventListener('pointerdown', onTouch, true);
+      document.addEventListener('touchstart', onTouch, { capture: true, passive: true });
+
+      const onChoose = () => {
+        const sel = document.getElementById('server_choose');
+        const to = sel ? parseInt(sel.value) : null;
+        if (!to) return;
+        const from = pinned();
+        if (from !== to) this._markManualSwitch(from, to, 'wybór serwera na stronie głównej');
+      };
+      document.addEventListener('change', (e) => {
+        if (e.isTrusted && e.target && e.target.id === 'server_choose') onChoose();
+      }, true);
+      document.addEventListener('click', (e) => {
+        if (e.isTrusted && e.target && e.target.id === 'cg_login_button2') onChoose();
+      }, true);
+    }
+  },
+
   /** Pin this tab, keeping the counters when the server doesn't change. */
   _pinTab(server, charId) {
     const prev = this._readPin(false);
@@ -204,6 +319,7 @@ const AFO_RECONNECT = {
 
     // Detect page context
     this.detectPageContext();
+    this._bindManualIntent();
 
     // Start after brief delay to let page load
     setTimeout(() => {
@@ -225,7 +341,9 @@ const AFO_RECONNECT = {
       // First time this tab sees a server page: pin it from the URL. If a pin
       // already exists we leave it alone - a mismatch means we landed on the
       // wrong server and start() sends us back.
-      if (this.currentServer && !this._readPin(false)) {
+      // Same when the player just switched servers by hand (afo_manual cookie):
+      // they came here on purpose, so this tab now belongs to this server.
+      if (this.currentServer && (!this._readPin(false) || this._hasManualFlag())) {
         this._pinTab(this.currentServer, null);
       }
     }
@@ -259,10 +377,13 @@ const AFO_RECONNECT = {
       // the pinned server is still pending - otherwise the user simply switched
       // servers in this tab by hand and must not be dragged back.
       if (this.isServerPage && this.tabPin && this.currentServer &&
-          this.tabPin.server !== this.currentServer &&
+          this.tabPin.server !== this.currentServer && !this._hasManualFlag() &&
           await this._hasPendingTarget(this.tabPin.server)) {
         if (await this.returnToPinnedServer()) return;
       }
+
+      // Arrived on a server after a manual switch - the flag has done its job
+      if (this.isServerPage) this._clearManualFlag();
 
       // Load reconnect target from chrome.storage (survives cross-subdomain redirect)
       await this.loadReconnectTarget();
@@ -295,8 +416,9 @@ const AFO_RECONNECT = {
           await this.handleMainPage(creds);
         } else {
           // Infer reconnect from recent saved state (catches server restart redirects
-          // where disconnect monitor didn't have time to save reconnect target)
-          const inferred = await this.inferReconnectFromState();
+          // where disconnect monitor didn't have time to save reconnect target).
+          // Not after a manual logout/switch - the fresh state is from leaving on purpose.
+          const inferred = !this._hasManualFlag() && await this.inferReconnectFromState();
           if (inferred) {
             console.log('[AFO_RECONNECT] On main page, inferred reconnect from recent state - initiating login...');
             this.isReconnecting = true;
@@ -438,6 +560,10 @@ const AFO_RECONNECT = {
       // Retry server select detection / proceed to server.
       const MAX_SERVER_ATTEMPTS = 8;
       for (let i = 0; i < MAX_SERVER_ATTEMPTS; i++) {
+        if (this._userAborted) {
+          console.log('[AFO_RECONNECT] Main page: user is choosing the server by hand - auto-login stopped');
+          return;
+        }
         // Check if we've already been redirected (no longer on main page)
         if (window.location.hostname !== 'kosmiczni.pl' && window.location.hostname !== 'www.kosmiczni.pl') {
           console.log('[AFO_RECONNECT] Already redirected to', window.location.hostname);
@@ -477,7 +603,7 @@ const AFO_RECONNECT = {
 
       // Last resort: logged in but never managed to leave the main page — force a
       // direct navigation to the target server (covers mobile edge cases entirely).
-      if (this.targetServer && loginDone &&
+      if (this.targetServer && loginDone && !this._userAborted &&
         (window.location.hostname === 'kosmiczni.pl' || window.location.hostname === 'www.kosmiczni.pl')) {
         this._showStatus('Wybór serwera nie wykryty — wchodzę bezpośrednio na /login/' + this.targetServer);
         window.location.href = 'https://kosmiczni.pl/login/' + this.targetServer;
@@ -511,8 +637,10 @@ const AFO_RECONNECT = {
     }
 
     // Never give up - retry after delay (both "not found" and error paths end up here)
+    if (this._userAborted) return;
     console.log('[AFO_RECONNECT] Retrying main page login in 15s...');
     await this.sleep(15000);
+    if (this._userAborted) return;
     return this.handleMainPage(creds);
   },
 
@@ -827,6 +955,7 @@ const AFO_RECONNECT = {
         // If the navigation got cancelled we're still alive in 10s - re-arm detectors.
         setTimeout(() => { window.__afoUnloading = false; }, 10000);
         if (!this.isServerPage) return;
+        const manual = !!window.__afoManualLeave;
         // NOT GAME.char_id: the game's own beforeunload (registered earlier) has
         // already disconnected the socket and zeroed char_id/pid by now.
         const id = this.getIdentity();
@@ -844,7 +973,9 @@ const AFO_RECONNECT = {
               AFO_STATE_MANAGER.save(id);
             }
           }
-          if (typeof AFO_STORAGE !== 'undefined') {
+          // Leaving on purpose (server switch / logout): keep the module state,
+          // but no reconnect target and no pin back to this server.
+          if (!manual && typeof AFO_STORAGE !== 'undefined') {
             this._pinTab(id.server, id.charId);
             AFO_STORAGE.set({
               [this._targetKey(id.server)]: {
@@ -1003,6 +1134,7 @@ const AFO_RECONNECT = {
   },
 
   async selectServer(server) {
+    if (this._userAborted) return;
     const serverSelect = document.getElementById('server_choose');
     const loginButton = document.getElementById('cg_login_button2');
 
@@ -1011,6 +1143,7 @@ const AFO_RECONNECT = {
       serverSelect.dispatchEvent(new Event('change', { bubbles: true }));
       console.log('[AFO_RECONNECT] Selected server', server, ', submitting...');
       await this.sleep(this.TIMING.SERVER_SELECT_WAIT);
+      if (this._userAborted) return;
       if (loginButton) loginButton.click();
       // Give the click a moment to trigger navigation
       await this.sleep(2500);
@@ -1021,7 +1154,8 @@ const AFO_RECONNECT = {
     // Robust fallback: if we're still on the main page (click didn't navigate — common
     // on mobile/touch), navigate directly the same way the game does on server select
     // (bigcode.html: window.location.href = GAME.main_page + '/login/' + server).
-    if (window.location.hostname === 'kosmiczni.pl' || window.location.hostname === 'www.kosmiczni.pl') {
+    if (!this._userAborted &&
+        (window.location.hostname === 'kosmiczni.pl' || window.location.hostname === 'www.kosmiczni.pl')) {
       console.log('[AFO_RECONNECT] Still on main page — navigating directly to /login/' + server);
       window.location.href = 'https://kosmiczni.pl/login/' + server;
     }
