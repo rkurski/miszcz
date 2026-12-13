@@ -170,7 +170,7 @@ const AFO_DAILY = {
         backdrop-filter: blur(10px);
         -webkit-backdrop-filter: blur(10px);
         overflow: hidden;
-        touch-action: none;
+        touch-action: pinch-zoom;
       }
 
       #daily_Panel .daily-header {

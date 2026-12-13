@@ -151,7 +151,7 @@ if (typeof GAME === 'undefined') {
   width: 220px;
   cursor: pointer;
   text-align: center;
-  touch-action: none;
+  touch-action: pinch-zoom;
   user-select: none;
   font-weight: bold;
   font-size: 12px;
@@ -1040,6 +1040,8 @@ if (typeof GAME === 'undefined') {
         const getY = (e) => e.touches?.[0]?.clientY ?? e.clientY;
 
         const onStart = (e) => {
+          // Two fingers = the player is pinch-zooming, never a drag
+          if (e.touches && e.touches.length > 1) return;
           isDragging = true;
           hasMoved = false;
           startY = getY(e);
@@ -1047,6 +1049,8 @@ if (typeof GAME === 'undefined') {
         };
 
         const onMove = (e) => {
+          // A second finger landed: drop the drag and let the browser zoom
+          if (e.touches && e.touches.length > 1) { isDragging = false; return; }
           if (!isDragging) return;
 
           // Don't allow drag when collapsed

@@ -267,6 +267,8 @@ const PilotMixin = {
     let isDragging = false;
 
     const onStart = (e) => {
+      // Two fingers = the player is pinch-zooming, never a drag
+      if (e.touches && e.touches.length > 1) return;
       isDragging = true;
       const clientX = e.touches ? e.touches[0].clientX : e.clientX;
       const clientY = e.touches ? e.touches[0].clientY : e.clientY;
@@ -277,6 +279,8 @@ const PilotMixin = {
     };
 
     const onMove = (e) => {
+      // A second finger landed: drop the drag and let the browser zoom
+      if (e.touches && e.touches.length > 1) { isDragging = false; return; }
       if (!isDragging) return;
       e.preventDefault();
       const clientX = e.touches ? e.touches[0].clientX : e.clientX;
