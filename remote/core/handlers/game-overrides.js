@@ -453,7 +453,7 @@ function setupGameOverrides() {
     qaction_bind();
     main_ekw_item_bind();
     tooltip_bind();
-    if (res.q_step.want.riddle) {
+    if (res.q_step.want && res.q_step.want.riddle) {
       kws.solveRiddle(res.q_step.want.riddle);
     }
     // --- AUTO ROLL: sync reaction to quest re-render (RTT-bound, no artificial delay)

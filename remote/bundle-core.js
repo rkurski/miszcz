@@ -1,10 +1,10 @@
 // ========== remote/features/characters/charactersManager.js ==========
 // Prepend local timestamp [HH:MM:SS] to all console output
-(function() {
+(function () {
   const methods = ['log', 'warn', 'error'];
   methods.forEach(method => {
     const orig = console[method].bind(console);
-    console[method] = function(...args) {
+    console[method] = function (...args) {
       const t = new Date().toLocaleTimeString('pl-PL', { hour12: false });
       if (typeof args[0] === 'string') args[0] = `[${t}] ` + args[0];
       else args.unshift(`[${t}]`);
@@ -15,50 +15,50 @@
 
 class KwsCharactersManager {
   constructor() {
-      this.characters = [];
-      this.currentCharacterId = 0;
-      this.currentIndex = 0;
-      this.shouldReport = true;
+    this.characters = [];
+    this.currentCharacterId = 0;
+    this.currentIndex = 0;
+    this.shouldReport = true;
   }
   setCurrentCharacterId(charId) {
-      this.currentCharacterId = charId;
-      this.currentIndex = this.characters.findIndex((value, index, array) => {
-          return value == charId;
-      });
+    this.currentCharacterId = charId;
+    this.currentIndex = this.characters.findIndex((value, index, array) => {
+      return value == charId;
+    });
   }
   getNextCharId() {
-      if (this.characters.length == 1) {
-          return this.currentCharacterId;
-      }
+    if (this.characters.length == 1) {
+      return this.currentCharacterId;
+    }
 
-      var returnCharId;
+    var returnCharId;
 
-      if (this.currentIndex == this.characters.length - 1) {
-          returnCharId = this.characters[0];
-      } else {
-          returnCharId = this.characters[this.currentIndex + 1];
-      }
+    if (this.currentIndex == this.characters.length - 1) {
+      returnCharId = this.characters[0];
+    } else {
+      returnCharId = this.characters[this.currentIndex + 1];
+    }
 
-      this.setCurrentCharacterId(returnCharId);
+    this.setCurrentCharacterId(returnCharId);
 
-      return returnCharId;
+    return returnCharId;
   }
   getPreviousCharId() {
-      if (this.characters.length == 1) {
-          return this.currentCharacterId;
-      }
+    if (this.characters.length == 1) {
+      return this.currentCharacterId;
+    }
 
-      var returnCharId;
+    var returnCharId;
 
-      if (this.currentIndex == 0) {
-          returnCharId = this.characters[this.characters.length - 1];
-      } else {
-          returnCharId = this.characters[this.currentIndex - 1];
-      }
+    if (this.currentIndex == 0) {
+      returnCharId = this.characters[this.characters.length - 1];
+    } else {
+      returnCharId = this.characters[this.currentIndex - 1];
+    }
 
-      this.setCurrentCharacterId(returnCharId);
+    this.setCurrentCharacterId(returnCharId);
 
-      return returnCharId;
+    return returnCharId;
   }
 }
 
@@ -66,20 +66,20 @@ function getCharacters() {
   // Guard against missing jQuery (main page, auth pages don't have game's jQuery)
   if (typeof $ === 'undefined') return;
   if ($("#server_choose").is(":visible")) {
-      if (this.shouldReport) {
-          $("#logout").eq(0).click();
-          this.shouldReport = false;
-      }
+    if (this.shouldReport) {
+      $("#logout").eq(0).click();
+      this.shouldReport = false;
+    }
   }
   var allCharacters = [...$("li[data-option=select_char]")];
   if (allCharacters.length == 0) {
-      setTimeout(getCharacters, 200);
+    setTimeout(getCharacters, 200);
   } else {
-      var kwsCharactersManager = new KwsCharactersManager();
-      allCharacters.forEach((element, index, array) => {
-          kwsCharactersManager.characters.push(element.getAttribute("data-char_id"));
-      });
-      kwsLocalCharacters = kwsCharactersManager;
+    var kwsCharactersManager = new KwsCharactersManager();
+    allCharacters.forEach((element, index, array) => {
+      kwsCharactersManager.characters.push(element.getAttribute("data-char_id"));
+    });
+    kwsLocalCharacters = kwsCharactersManager;
   }
 }
 
@@ -435,6 +435,104 @@ getCharacters();
   }
 
   console.log('[DevConsole] Loaded');
+})();
+
+
+// ========== remote/features/mobileZoom.js ==========
+/**
+ * Mobile Zoom Fix (Android APK / mobile browsers)
+ *
+ * Problem: after login the game page uses `<meta name="viewport" content="width=1600, initial-scale=1">`
+ * (classic layout, see game's /js/layout.js). On a ~400px wide phone this opens the 1600px layout at
+ * scale 1.0 = ~4x zoomed in, and pinch-to-zoom out is not usable. The login page uses width=device-width,
+ * which is why zoom works fine there.
+ *
+ * Fix: on mobile rewrite the viewport so the classic layout starts fitted to screen width and pinch zoom
+ * is explicitly allowed (min = fit, max = 5x). Modern layout (width=device-width) only gets the zoom range
+ * unlocked. layout.js rewrites the meta when the player switches "Układ gry" - a MutationObserver re-applies.
+ *
+ * Debug: KWS_MOBILE_ZOOM.status(), KWS_MOBILE_ZOOM.disable() / enable() (persisted in localStorage).
+ */
+(function () {
+  'use strict';
+  if (window.KWS_MOBILE_ZOOM) return;
+
+  const OFF_KEY = 'kws_mobile_zoom_off';
+  const MAX_SCALE = 5;
+  const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+
+  let meta = null;
+  let original = null;   // viewport as set by the game (before our patch)
+  let applied = null;    // last content we wrote (to ignore our own mutations)
+  let lastFit = null;
+
+  const isDisabled = () => {
+    try { return localStorage.getItem(OFF_KEY) === '1'; } catch (e) { return false; }
+  };
+
+  // Current screen width in CSS px (orientation aware)
+  function screenWidth() {
+    const portrait = window.matchMedia && window.matchMedia('(orientation: portrait)').matches;
+    const a = screen.width, b = screen.height;
+    return portrait ? Math.min(a, b) : Math.max(a, b);
+  }
+
+  function buildContent(gameContent) {
+    const m = /(?:^|,)\s*width\s*=\s*(\d+)/i.exec(gameContent || '');
+    if (m) {
+      // Classic fixed-width layout: start fitted to screen width
+      const layoutWidth = parseInt(m[1], 10);
+      const fit = Math.min(1, +(screenWidth() / layoutWidth).toFixed(4));
+      lastFit = fit;
+      return `width=${layoutWidth}, initial-scale=${fit}, minimum-scale=${fit}, maximum-scale=${MAX_SCALE}, user-scalable=yes`;
+    }
+    // Modern / device-width layout: keep it, just unlock the zoom range
+    lastFit = null;
+    return `width=device-width, initial-scale=1, minimum-scale=0.25, maximum-scale=${MAX_SCALE}, user-scalable=yes`;
+  }
+
+  function apply(force) {
+    if (!meta || isDisabled()) return;
+    const current = meta.getAttribute('content') || '';
+    if (!force && current === applied) return;
+    if (current !== applied) original = current; // game (layout.js) wrote a new value
+    const next = buildContent(original);
+    if (next === current) { applied = current; return; }
+    applied = next;
+    meta.setAttribute('content', next);
+    console.log('[MobileZoom] viewport:', original, '->', next);
+  }
+
+  function init() {
+    meta = document.querySelector('meta[name="viewport"]');
+    if (!meta) return;
+    apply(true);
+    // layout.js changes the meta when "Układ gry" (classic/modern) is switched
+    new MutationObserver(() => apply(false))
+      .observe(meta, { attributes: true, attributeFilter: ['content'] });
+    // Re-fit after rotation (classic layout only)
+    window.addEventListener('orientationchange', () => setTimeout(() => {
+      if (lastFit !== null) apply(true);
+    }, 300));
+  }
+
+  window.KWS_MOBILE_ZOOM = {
+    status() {
+      return { mobile: isMobile, disabled: isDisabled(), original, applied, fit: lastFit, screen: screenWidth() };
+    },
+    disable() {
+      try { localStorage.setItem(OFF_KEY, '1'); } catch (e) { }
+      if (meta && original !== null) { applied = original; meta.setAttribute('content', original); }
+    },
+    enable() {
+      try { localStorage.removeItem(OFF_KEY); } catch (e) { }
+      apply(true);
+    }
+  };
+
+  if (!isMobile) return;
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
 })();
 
 
@@ -3632,8 +3730,8 @@ const AFO_RECONNECT = {
       // the pinned server is still pending - otherwise the user simply switched
       // servers in this tab by hand and must not be dragged back.
       if (this.isServerPage && this.tabPin && this.currentServer &&
-          this.tabPin.server !== this.currentServer &&
-          await this._hasPendingTarget(this.tabPin.server)) {
+        this.tabPin.server !== this.currentServer &&
+        await this._hasPendingTarget(this.tabPin.server)) {
         if (await this.returnToPinnedServer()) return;
       }
 
@@ -4095,7 +4193,7 @@ const AFO_RECONNECT = {
       // expires, the cookie does - and the cookie is what survives a tab that
       // gets restored or reopened).
       if (this.isServerPage && typeof GAME !== 'undefined' && GAME.server && GAME.char_id &&
-          Date.now() - ((this.tabPin && this.tabPin.at) || 0) > 5 * 60 * 1000) {
+        Date.now() - ((this.tabPin && this.tabPin.at) || 0) > 5 * 60 * 1000) {
         this._pinTab(GAME.server, GAME.char_id);
       }
 
@@ -4177,7 +4275,7 @@ const AFO_RECONNECT = {
         // char_id lost shortly after a link event = game-side reconnect dumped us on char select
         // (a manual "Zmień postać" has no preceding link event and is left alone)
         if (this._sawCharId && GAME.char_id === 0 && !linkDown &&
-            this._lastLinkEventAt && (now - this._lastLinkEventAt) < 120000) {
+          this._lastLinkEventAt && (now - this._lastLinkEventAt) < 120000) {
           if (!this._charLostSince) this._charLostSince = now;
           else if (now - this._charLostSince > 8000) {
             console.log('[AFO_RECONNECT] 🔴 Disconnect detected: char_id lost after game-side reconnect');
@@ -4213,7 +4311,7 @@ const AFO_RECONNECT = {
             // `modules:{}` — overwriting the last good state, so that nothing
             // restarts after an otherwise successful reconnect.
             if (typeof AFO_STATE_MANAGER.modulesPresent !== 'function' ||
-                AFO_STATE_MANAGER.modulesPresent()) {
+              AFO_STATE_MANAGER.modulesPresent()) {
               AFO_STATE_MANAGER.save(id);
             }
           }
@@ -4263,7 +4361,7 @@ const AFO_RECONNECT = {
     // char_id is already 0 here). Don't rely only on beforeunload.
     try {
       if (typeof AFO_STATE_MANAGER !== 'undefined' &&
-          (typeof AFO_STATE_MANAGER.modulesPresent !== 'function' || AFO_STATE_MANAGER.modulesPresent())) {
+        (typeof AFO_STATE_MANAGER.modulesPresent !== 'function' || AFO_STATE_MANAGER.modulesPresent())) {
         const id = this.getIdentity();
         if (id) await AFO_STATE_MANAGER.save(id);
       }
@@ -4479,7 +4577,7 @@ const AFO_RECONNECT = {
       if (kom) {
         const t = (kom.innerText || kom.textContent || '').toLowerCase();
         if (t.includes('uwierzytelnienie') || t.includes('sesja wygas') ||
-            t.includes('sesji nie') || t.includes('nie powiod')) {
+          t.includes('sesji nie') || t.includes('nie powiod')) {
           return true;
         }
       }
@@ -4507,7 +4605,7 @@ const AFO_RECONNECT = {
       if (kom) {
         const t = (kom.innerText || kom.textContent || '').toLowerCase();
         if (t.includes('uwierzytelnienie') || t.includes('sesja wygas') ||
-            t.includes('sesji nie') || t.includes('nie powiod')) {
+          t.includes('sesji nie') || t.includes('nie powiod')) {
           return true;
         }
       }
@@ -5673,8 +5771,8 @@ const ClickHandlersMixin = {
       const id = parseInt($(".quest_roll.option").attr("data-qb_id"));
       if (!id) return;
       const isActive = (mode === 1 && questRollActive1) ||
-                       (mode === 2 && questRollActive2) ||
-                       (mode === 3 && questRollActive3);
+        (mode === 2 && questRollActive2) ||
+        (mode === 3 && questRollActive3);
       if (isActive) {
         window.kwsClearRoll();
         return;
@@ -7511,7 +7609,7 @@ function setupGameOverrides() {
     qaction_bind();
     main_ekw_item_bind();
     tooltip_bind();
-    if (res.q_step.want.riddle) {
+    if (res.q_step.want && res.q_step.want.riddle) {
       kws.solveRiddle(res.q_step.want.riddle);
     }
     // --- AUTO ROLL: sync reaction to quest re-render (RTT-bound, no artificial delay)
@@ -8957,12 +9055,38 @@ if (typeof GAME === 'undefined') {
         });
       }
       solveRiddle(r_id) {
-        let riddle = this.riddles.find((r) => r.id == r_id);
+        let riddle = (this.riddles || []).find((r) => r.id == r_id);
         if (riddle) {
           $("input[id=quest_riddle]").val(riddle.answer);
         } else {
           console.log('riddle id: ', r_id)
         }
+        this.showRiddleBadge(r_id, !!riddle);
+      }
+      // Riddle ID badge under the answer input - lets players report unknown riddles (click = copy)
+      showRiddleBadge(r_id, known) {
+        const $input = $("input[id=quest_riddle]");
+        if (!$input.length) return;
+        $input.siblings('.kws_riddle_badge').remove();
+        const color = known ? '#3ecf5e' : '#ff8c42';
+        const status = known ? 'w bazie' : 'BRAK w bazie - kliknij, skopiuj i wyślij';
+        const $badge = $(`<div class="kws_riddle_badge" title="Kliknij, aby skopiować ID"
+          style="display:block;margin:4px 0;padding:2px 8px;width:fit-content;cursor:pointer;user-select:all;
+          font-size:11px;border:1px solid ${color};border-radius:10px;color:${color};background:rgba(0,0,0,.45);">
+          Riddle ID: <b>${r_id}</b> · ${status}</div>`);
+        $badge.on('click', (e) => {
+          e.stopPropagation();
+          const text = String(r_id);
+          const done = () => {
+            const prev = $badge.html();
+            $badge.html(`Skopiowano ID: <b>${r_id}</b>`);
+            setTimeout(() => $badge.html(prev), 1200);
+          };
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(done).catch(() => { });
+          }
+        });
+        $badge.insertAfter($input.next('button[data-option=quest_riddle]').length ? $input.next('button[data-option=quest_riddle]') : $input);
       }
       getSettings() {
         let settings = JSON.parse(localStorage.getItem("kws_settings"));
@@ -10065,7 +10189,7 @@ if (typeof GAME === 'undefined') {
       // No GAME.char_id > 0 check: client 2.9.x zeroes it on socket loss, which is
       // exactly when we get here. save() falls back to the remembered identity.
       if (typeof AFO_STATE_MANAGER !== 'undefined' &&
-          (typeof AFO_STATE_MANAGER.modulesPresent !== 'function' || AFO_STATE_MANAGER.modulesPresent())) {
+        (typeof AFO_STATE_MANAGER.modulesPresent !== 'function' || AFO_STATE_MANAGER.modulesPresent())) {
         await AFO_STATE_MANAGER.save();
       }
     } catch (e) { console.warn(TAG, 'state save failed:', e); }
@@ -10124,7 +10248,7 @@ if (typeof GAME === 'undefined') {
 
     // --- char lost after a game-side reconnect (not a manual "Zmień postać") ---
     if (W.wasLoggedIn && GAME.char_id === 0 && !linkDown &&
-        W.lastLinkEventAt && (now - W.lastLinkEventAt) < T.RECENT_LINK_EVENT_MS) {
+      W.lastLinkEventAt && (now - W.lastLinkEventAt) < T.RECENT_LINK_EVENT_MS) {
       if (!W.charLostSince) W.charLostSince = now;
       else if (now - W.charLostSince >= T.CHAR_LOST_MS) { hardRecover('char-lost'); return; }
     } else {
@@ -10195,98 +10319,98 @@ if (typeof GAME === 'undefined') {
 // Ball EXP grinder - auto-upgrade to fill exp bar.
 // Two modes: "Exp do NEXT" (stop at level) and "Exp non-stop".
 (function () {
-    'use strict';
+  'use strict';
 
-    const BALL_EXP = {
-        isRunning: false,
-        nonStop: false,
+  const BALL_EXP = {
+    isRunning: false,
+    nonStop: false,
 
-        async run() {
-            if (!BALL_MANAGER.acquire('exp')) return;
-            this.isRunning = true;
-            this._updateUI();
+    async run() {
+      if (!BALL_MANAGER.acquire('exp')) return;
+      this.isRunning = true;
+      this._updateUI();
 
-            try {
-                while (this.isRunning) {
-                    GAME.emitOrder({ a: 45, type: 3, bid: GAME.ball_id });
-                    const res = await BALL_RESPONSE.waitForResponse(10000);
-                    if (!res || !this.isRunning) break;
+      try {
+        while (this.isRunning) {
+          GAME.emitOrder({ a: 45, type: 3, bid: GAME.ball_id });
+          const res = await BALL_RESPONSE.waitForResponse(10000);
+          if (!res || !this.isRunning) break;
 
-                    if (!this.nonStop && res.bd) {
-                        const exp = parseInt(res.bd.exp) || 0;
-                        const needed = parseInt(res.bd.next_lvl) || 0;
-                        if (needed > 0 && exp >= needed) break;
-                    }
-                }
-            } catch (e) {
-                console.warn('[BallExp] Error:', e.message);
-            }
-
-            this.isRunning = false;
-            this.nonStop = false;
-            BALL_MANAGER.release('exp');
-            this._updateUI();
-        },
-
-        stop() {
-            this.isRunning = false;
-            this.nonStop = false;
-            this._updateUI();
-        },
-
-        _updateUI() {
-            if (this.isRunning) {
-                $('#ss_lvlup_next').html('STOP');
-                $('#ss_lvlup_nonstop').html('STOP');
-            } else {
-                $('#ss_lvlup_next').html('Exp do NEXT');
-                $('#ss_lvlup_nonstop').html('Exp no stop');
-            }
-        },
-
-        _showButtons() {
-            const anchor = $('#soulstone_interface > div.pull-left.ball_stats > div > div.main_bar');
-            if (!$('#ss_lvlup_next').length) {
-                anchor.after('<button id="ss_lvlup_nonstop" class="btn_small_gold option" data-option="ss_lvlup_nonstop">Exp no stop</button>');
-                anchor.after('<button id="ss_lvlup_next" class="btn_small_gold option" data-option="ss_lvlup_next">Exp do NEXT</button>');
-            }
-        },
-
-        _hideButtons() {
-            $('#ss_lvlup_next').remove();
-            $('#ss_lvlup_nonstop').remove();
+          if (!this.nonStop && res.bd) {
+            const exp = parseInt(res.bd.exp) || 0;
+            const needed = parseInt(res.bd.next_lvl) || 0;
+            if (needed > 0 && exp >= needed) break;
+          }
         }
-    };
+      } catch (e) {
+        console.warn('[BallExp] Error:', e.message);
+      }
 
-    window.BALL_EXP = BALL_EXP;
+      this.isRunning = false;
+      this.nonStop = false;
+      BALL_MANAGER.release('exp');
+      this._updateUI();
+    },
 
-    // Guard against missing jQuery (main page, auth pages don't have game's jQuery)
-    if (typeof $ !== 'undefined') {
-        // UI event handlers
-        $('body').on('click', 'button[data-option="ss_page"][data-page="upgrade"]', () => {
-            BALL_EXP._showButtons();
-        });
-        $('body').on('click', 'button[data-option="ss_page"][data-page="reset"], #soulstone_interface .closeicon', () => {
-            if (BALL_EXP.isRunning) BALL_EXP.stop();
-            BALL_EXP._hideButtons();
-        });
-        $('body').on('click', '#ss_lvlup_next', () => {
-            if (BALL_EXP.isRunning) {
-                BALL_EXP.stop();
-            } else {
-                BALL_EXP.nonStop = false;
-                BALL_EXP.run();
-            }
-        });
-        $('body').on('click', '#ss_lvlup_nonstop', () => {
-            if (BALL_EXP.isRunning) {
-                BALL_EXP.stop();
-            } else {
-                BALL_EXP.nonStop = true;
-                BALL_EXP.run();
-            }
-        });
+    stop() {
+      this.isRunning = false;
+      this.nonStop = false;
+      this._updateUI();
+    },
+
+    _updateUI() {
+      if (this.isRunning) {
+        $('#ss_lvlup_next').html('STOP');
+        $('#ss_lvlup_nonstop').html('STOP');
+      } else {
+        $('#ss_lvlup_next').html('Exp do NEXT');
+        $('#ss_lvlup_nonstop').html('Exp no stop');
+      }
+    },
+
+    _showButtons() {
+      const anchor = $('#soulstone_interface > div.pull-left.ball_stats > div > div.main_bar');
+      if (!$('#ss_lvlup_next').length) {
+        anchor.after('<button id="ss_lvlup_nonstop" class="btn_small_gold option" data-option="ss_lvlup_nonstop">Exp no stop</button>');
+        anchor.after('<button id="ss_lvlup_next" class="btn_small_gold option" data-option="ss_lvlup_next">Exp do NEXT</button>');
+      }
+    },
+
+    _hideButtons() {
+      $('#ss_lvlup_next').remove();
+      $('#ss_lvlup_nonstop').remove();
     }
+  };
+
+  window.BALL_EXP = BALL_EXP;
+
+  // Guard against missing jQuery (main page, auth pages don't have game's jQuery)
+  if (typeof $ !== 'undefined') {
+    // UI event handlers
+    $('body').on('click', 'button[data-option="ss_page"][data-page="upgrade"]', () => {
+      BALL_EXP._showButtons();
+    });
+    $('body').on('click', 'button[data-option="ss_page"][data-page="reset"], #soulstone_interface .closeicon', () => {
+      if (BALL_EXP.isRunning) BALL_EXP.stop();
+      BALL_EXP._hideButtons();
+    });
+    $('body').on('click', '#ss_lvlup_next', () => {
+      if (BALL_EXP.isRunning) {
+        BALL_EXP.stop();
+      } else {
+        BALL_EXP.nonStop = false;
+        BALL_EXP.run();
+      }
+    });
+    $('body').on('click', '#ss_lvlup_nonstop', () => {
+      if (BALL_EXP.isRunning) {
+        BALL_EXP.stop();
+      } else {
+        BALL_EXP.nonStop = true;
+        BALL_EXP.run();
+      }
+    });
+  }
 })();
 
 
@@ -10294,135 +10418,135 @@ if (typeof GAME === 'undefined') {
 // Ball stat upgrader - auto-upgrade with checkbox-based stat selection.
 // Accepts upgrades when sum of selected stat changes >= 0.
 (function () {
-    'use strict';
+  'use strict';
 
-    const BALL_UPGRADE = {
-        isRunning: false,
-        bonuses: [],
+  const BALL_UPGRADE = {
+    isRunning: false,
+    bonuses: [],
 
-        async run() {
-            if (!BALL_MANAGER.acquire('upgrade')) return;
-            this.isRunning = true;
-            this._updateUI();
-            this._disableCheckboxes(true);
+    async run() {
+      if (!BALL_MANAGER.acquire('upgrade')) return;
+      this.isRunning = true;
+      this._updateUI();
+      this._disableCheckboxes(true);
 
-            try {
-                while (this.isRunning) {
-                    // Read which stats user wants to track
-                    this._markBonuses();
-                    if (this.bonuses.length === 0 || this.bonuses.every(v => v === false)) {
-                        GAME.komunikat('[Kula] Zaznacz przynajmniej jeden stat!');
-                        break;
-                    }
+      try {
+        while (this.isRunning) {
+          // Read which stats user wants to track
+          this._markBonuses();
+          if (this.bonuses.length === 0 || this.bonuses.every(v => v === false)) {
+            GAME.komunikat('[Kula] Zaznacz przynajmniej jeden stat!');
+            break;
+          }
 
-                    // Evaluate current upgrade offer
-                    const shouldAccept = this._evaluateBonuses();
-                    if (shouldAccept) {
-                        GAME.emitOrder({ a: 45, type: 5, bid: GAME.ball_id });
-                        await this._delay(300);
-                    }
+          // Evaluate current upgrade offer
+          const shouldAccept = this._evaluateBonuses();
+          if (shouldAccept) {
+            GAME.emitOrder({ a: 45, type: 5, bid: GAME.ball_id });
+            await this._delay(300);
+          }
 
-                    // Request next upgrade
-                    GAME.emitOrder({ a: 45, type: 3, bid: GAME.ball_id });
-                    const res = await BALL_RESPONSE.waitForResponse(10000);
-                    if (!res || !this.isRunning) break;
-                }
-            } catch (e) {
-                console.warn('[BallUpgrade] Error:', e.message);
-            }
-
-            this.isRunning = false;
-            BALL_MANAGER.release('upgrade');
-            this._disableCheckboxes(false);
-            this._updateUI();
-        },
-
-        stop() {
-            this.isRunning = false;
-            this._disableCheckboxes(false);
-            this._updateUI();
-        },
-
-        _markBonuses() {
-            this.bonuses = [];
-            $('.ball_stats.stat_page tr[id]:not([style*="display: none"])').each((index) => {
-                const cb = $(`#bon${index + 1}_upgrade`)[0];
-                this.bonuses.push(cb ? cb.checked : false);
-            });
-        },
-
-        _evaluateBonuses() {
-            let sum = 0;
-            this.bonuses.forEach((shouldInclude, index) => {
-                if (shouldInclude) {
-                    sum += parseFloat($(`#ss_change_${index + 1}`).text()) || 0;
-                }
-            });
-            return sum >= 0;
-        },
-
-        _disableCheckboxes(disabled) {
-            $('.ball_stats.stat_page input[type=checkbox]').prop('disabled', disabled);
-        },
-
-        _updateUI() {
-            const btn = $('button[data-option="ss_upgrade_all"]');
-            btn.html(this.isRunning ? 'STOP' : 'Ulepszaj wszystkie');
-        },
-
-        _showCheckboxes() {
-            $('.ball_stats.stat_page tr[id]:not([style*="display: none"])').each(function (index) {
-                if (!$(`#bon${index + 1}_upgrade`).length) {
-                    $(`#stat${index + 1}_bon`).after(
-                        `<input type="checkbox" id="bon${index + 1}_upgrade" value="${index + 1}">`
-                    );
-                }
-            });
-        },
-
-        _hideCheckboxes() {
-            $('.ball_stats.stat_page input[type=checkbox]').remove();
-        },
-
-        _showButton() {
-            if (!$('button[data-option="ss_upgrade_all"]').length) {
-                $('#ss_page_upgrade > button').after(
-                    '<button class="newBtn option" data-option="ss_upgrade_all">Ulepszaj wszystkie</button>'
-                );
-            }
-        },
-
-        _hideButton() {
-            $('button[data-option="ss_upgrade_all"]').remove();
-        },
-
-        _delay(ms) {
-            return new Promise(r => setTimeout(r, ms));
+          // Request next upgrade
+          GAME.emitOrder({ a: 45, type: 3, bid: GAME.ball_id });
+          const res = await BALL_RESPONSE.waitForResponse(10000);
+          if (!res || !this.isRunning) break;
         }
-    };
+      } catch (e) {
+        console.warn('[BallUpgrade] Error:', e.message);
+      }
 
-    window.BALL_UPGRADE = BALL_UPGRADE;
+      this.isRunning = false;
+      BALL_MANAGER.release('upgrade');
+      this._disableCheckboxes(false);
+      this._updateUI();
+    },
 
-    // Guard against missing jQuery (main page, auth pages don't have game's jQuery)
-    if (typeof $ !== 'undefined') {
-        // UI event handlers
-        $('body').on('click', 'button[data-option="ss_page"][data-page="upgrade"]', () => {
-            BALL_UPGRADE._showCheckboxes();
-            BALL_UPGRADE._showButton();
-        });
-        $('body').on('click', 'button[data-option="ss_page"][data-page="reset"], #soulstone_interface .closeicon', () => {
-            if (BALL_UPGRADE.isRunning) BALL_UPGRADE.stop();
-            BALL_UPGRADE._hideCheckboxes();
-            BALL_UPGRADE._hideButton();
-        });
-        $('body').on('click', 'button[data-option="ss_upgrade_all"]', () => {
-            if (BALL_UPGRADE.isRunning) {
-                BALL_UPGRADE.stop();
-            } else {
-                BALL_UPGRADE.run();
-            }
-        });
+    stop() {
+      this.isRunning = false;
+      this._disableCheckboxes(false);
+      this._updateUI();
+    },
+
+    _markBonuses() {
+      this.bonuses = [];
+      $('.ball_stats.stat_page tr[id]:not([style*="display: none"])').each((index) => {
+        const cb = $(`#bon${index + 1}_upgrade`)[0];
+        this.bonuses.push(cb ? cb.checked : false);
+      });
+    },
+
+    _evaluateBonuses() {
+      let sum = 0;
+      this.bonuses.forEach((shouldInclude, index) => {
+        if (shouldInclude) {
+          sum += parseFloat($(`#ss_change_${index + 1}`).text()) || 0;
+        }
+      });
+      return sum >= 0;
+    },
+
+    _disableCheckboxes(disabled) {
+      $('.ball_stats.stat_page input[type=checkbox]').prop('disabled', disabled);
+    },
+
+    _updateUI() {
+      const btn = $('button[data-option="ss_upgrade_all"]');
+      btn.html(this.isRunning ? 'STOP' : 'Ulepszaj wszystkie');
+    },
+
+    _showCheckboxes() {
+      $('.ball_stats.stat_page tr[id]:not([style*="display: none"])').each(function (index) {
+        if (!$(`#bon${index + 1}_upgrade`).length) {
+          $(`#stat${index + 1}_bon`).after(
+            `<input type="checkbox" id="bon${index + 1}_upgrade" value="${index + 1}">`
+          );
+        }
+      });
+    },
+
+    _hideCheckboxes() {
+      $('.ball_stats.stat_page input[type=checkbox]').remove();
+    },
+
+    _showButton() {
+      if (!$('button[data-option="ss_upgrade_all"]').length) {
+        $('#ss_page_upgrade > button').after(
+          '<button class="newBtn option" data-option="ss_upgrade_all">Ulepszaj wszystkie</button>'
+        );
+      }
+    },
+
+    _hideButton() {
+      $('button[data-option="ss_upgrade_all"]').remove();
+    },
+
+    _delay(ms) {
+      return new Promise(r => setTimeout(r, ms));
     }
+  };
+
+  window.BALL_UPGRADE = BALL_UPGRADE;
+
+  // Guard against missing jQuery (main page, auth pages don't have game's jQuery)
+  if (typeof $ !== 'undefined') {
+    // UI event handlers
+    $('body').on('click', 'button[data-option="ss_page"][data-page="upgrade"]', () => {
+      BALL_UPGRADE._showCheckboxes();
+      BALL_UPGRADE._showButton();
+    });
+    $('body').on('click', 'button[data-option="ss_page"][data-page="reset"], #soulstone_interface .closeicon', () => {
+      if (BALL_UPGRADE.isRunning) BALL_UPGRADE.stop();
+      BALL_UPGRADE._hideCheckboxes();
+      BALL_UPGRADE._hideButton();
+    });
+    $('body').on('click', 'button[data-option="ss_upgrade_all"]', () => {
+      if (BALL_UPGRADE.isRunning) {
+        BALL_UPGRADE.stop();
+      } else {
+        BALL_UPGRADE.run();
+      }
+    });
+  }
 })();
 
 
@@ -16854,7 +16978,7 @@ if (typeof $ !== 'undefined') new cardPackOpener();
 
     try {
       console.log('[KuklaGuardian] Loading balls data (no page switch)');
-      GAME.emitOrder({a: 33, type: 0});
+      GAME.emitOrder({ a: 33, type: 0 });
 
       await delay(KUKLA_GUARDIAN.pageLoadDelay);
 

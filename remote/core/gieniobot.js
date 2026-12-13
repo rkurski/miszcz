@@ -587,12 +587,38 @@ if (typeof GAME === 'undefined') {
         });
       }
       solveRiddle(r_id) {
-        let riddle = this.riddles.find((r) => r.id == r_id);
+        let riddle = (this.riddles || []).find((r) => r.id == r_id);
         if (riddle) {
           $("input[id=quest_riddle]").val(riddle.answer);
         } else {
           console.log('riddle id: ', r_id)
         }
+        this.showRiddleBadge(r_id, !!riddle);
+      }
+      // Riddle ID badge under the answer input - lets players report unknown riddles (click = copy)
+      showRiddleBadge(r_id, known) {
+        const $input = $("input[id=quest_riddle]");
+        if (!$input.length) return;
+        $input.siblings('.kws_riddle_badge').remove();
+        const color = known ? '#3ecf5e' : '#ff8c42';
+        const status = known ? 'w bazie' : 'BRAK w bazie - kliknij, skopiuj i wyślij';
+        const $badge = $(`<div class="kws_riddle_badge" title="Kliknij, aby skopiować ID"
+          style="display:block;margin:4px 0;padding:2px 8px;width:fit-content;cursor:pointer;user-select:all;
+          font-size:11px;border:1px solid ${color};border-radius:10px;color:${color};background:rgba(0,0,0,.45);">
+          Riddle ID: <b>${r_id}</b> · ${status}</div>`);
+        $badge.on('click', (e) => {
+          e.stopPropagation();
+          const text = String(r_id);
+          const done = () => {
+            const prev = $badge.html();
+            $badge.html(`Skopiowano ID: <b>${r_id}</b>`);
+            setTimeout(() => $badge.html(prev), 1200);
+          };
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(done).catch(() => { });
+          }
+        });
+        $badge.insertAfter($input.next('button[data-option=quest_riddle]').length ? $input.next('button[data-option=quest_riddle]') : $input);
       }
       getSettings() {
         let settings = JSON.parse(localStorage.getItem("kws_settings"));

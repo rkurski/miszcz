@@ -27,6 +27,8 @@
 
     // Dev console (on-page log viewer) — early so it captures logs from the start
     'remote/features/devConsole.js',
+    // Mobile pinch-zoom fix (game viewport width=1600 after login)
+    'remote/features/mobileZoom.js',
 
     // Auto-Reconnect system loaded FIRST (right after console-timestamp setup) so the
     // safety net survives any top-level crash in game-dependent modules on pages
