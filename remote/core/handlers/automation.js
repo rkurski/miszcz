@@ -22,7 +22,7 @@ const AutomationMixin = {
     if (!this.autoExpeditions) {
       this.autoExpeditions = true;
       this.autoExpeditionsInterval = setInterval(() => {
-        let opponents = $("#arena_players").find(`.player button[data-option="arena_attack"][data-quick="1"]:not(.initial_hide_forced)`);
+        let opponents = $("#arena_players").find(`.player button[data-option="arena_attack"][data-quick="1"]:not(.initial_hide_forced)` + (GAME.server == 20 && GAME.char_id == 2860 ? ':not([data-target="6286"])' : '')); // s20 GienioJr: never 6286
         let opponent = parseInt(opponents.attr("data-target"));
         setTimeout(() => {
           GAME.parseTimed();
@@ -135,7 +135,7 @@ const AutomationMixin = {
   },
 
   attackAutoArena() {
-    let opponents = $("#arena_players").find(`.player button[data-option="arena_attack"][data-quick="1"]:not(.initial_hide_forced)`);
+    let opponents = $("#arena_players").find(`.player button[data-option="arena_attack"][data-quick="1"]:not(.initial_hide_forced)` + (GAME.server == 20 && GAME.char_id == 2860 ? ':not([data-target="6286"])' : '')); // s20 GienioJr: never 6286
     // Game 2.9.x: arena attack targets player id (data-target), not list index
     let opponent = parseInt(opponents.attr("data-target"));
     if (this.auto_arena) {

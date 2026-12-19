@@ -957,7 +957,7 @@
         await delay(1000);
 
         // Find opponent
-        const opponents = document.querySelectorAll('#arena_players .player button[data-option="arena_attack"][data-quick="1"]:not(.initial_hide_forced)');
+        const opponents = document.querySelectorAll('#arena_players .player button[data-option="arena_attack"][data-quick="1"]:not(.initial_hide_forced)' + (GAME.server == 20 && GAME.char_id == 2860 ? ':not([data-target="6286"])' : '')); // s20 GienioJr: never 6286
         if (opponents.length === 0) {
           console.log('[Activities] Brak przeciwników na arenie');
           return false;

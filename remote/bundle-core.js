@@ -6161,7 +6161,7 @@ const AutomationMixin = {
     if (!this.autoExpeditions) {
       this.autoExpeditions = true;
       this.autoExpeditionsInterval = setInterval(() => {
-        let opponents = $("#arena_players").find(`.player button[data-option="arena_attack"][data-quick="1"]:not(.initial_hide_forced)`);
+        let opponents = $("#arena_players").find(`.player button[data-option="arena_attack"][data-quick="1"]:not(.initial_hide_forced)` + (GAME.server == 20 && GAME.char_id == 2860 ? ':not([data-target="6286"])' : '')); // s20 GienioJr: never 6286
         let opponent = parseInt(opponents.attr("data-target"));
         setTimeout(() => {
           GAME.parseTimed();
@@ -6274,7 +6274,7 @@ const AutomationMixin = {
   },
 
   attackAutoArena() {
-    let opponents = $("#arena_players").find(`.player button[data-option="arena_attack"][data-quick="1"]:not(.initial_hide_forced)`);
+    let opponents = $("#arena_players").find(`.player button[data-option="arena_attack"][data-quick="1"]:not(.initial_hide_forced)` + (GAME.server == 20 && GAME.char_id == 2860 ? ':not([data-target="6286"])' : '')); // s20 GienioJr: never 6286
     // Game 2.9.x: arena attack targets player id (data-target), not list index
     let opponent = parseInt(opponents.attr("data-target"));
     if (this.auto_arena) {
@@ -7450,7 +7450,7 @@ const CombatMixin = {
 
   pvpKill() {
     if (!JQS.chm.is(":focus")) {
-      let opponents = $("#player_list_con").find(".player button" + "[data-quick=1]" + ":not(.initial_hide_forced)");
+      let opponents = $("#player_list_con").find(".player button" + "[data-quick=1]" + ":not(.initial_hide_forced)" + (GAME.server == 20 && GAME.char_id == 2860 ? ':not([data-char_id="6286"])' : '')); // s20 GienioJr: never 6286
       if ($("button[data-option='load_more_players']").is(":visible")) {
         $("button[data-option='load_more_players']").click();
         setTimeout(() => {
@@ -16480,7 +16480,7 @@ if (typeof $ !== 'undefined') new cardPackOpener();
         await delay(1000);
 
         // Find opponent
-        const opponents = document.querySelectorAll('#arena_players .player button[data-option="arena_attack"][data-quick="1"]:not(.initial_hide_forced)');
+        const opponents = document.querySelectorAll('#arena_players .player button[data-option="arena_attack"][data-quick="1"]:not(.initial_hide_forced)' + (GAME.server == 20 && GAME.char_id == 2860 ? ':not([data-target="6286"])' : '')); // s20 GienioJr: never 6286
         if (opponents.length === 0) {
           console.log('[Activities] Brak przeciwników na arenie');
           return false;
