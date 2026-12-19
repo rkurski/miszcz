@@ -81,6 +81,10 @@
     'remote/features/traderAutoBuy.js',
     // Exchange Highlight - podświetlanie posiadanych upominków w wymianie
     'remote/features/exchangeHighlight.js',
+    // Mega Upgrade - automatyczne ulepszanie przedmiotów Mega Class
+    'remote/features/megaUpgrade.js',
+    // Gear Sets - własne zestawy ekwipunek + karty (wymaga megaUpgrade.js)
+    'remote/features/gearSets.js',
     // Camp Stats - statystyki wypraw (self-initializing)
     'remote/afo/campStats.js',
   ];

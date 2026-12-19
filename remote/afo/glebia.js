@@ -829,7 +829,7 @@ const AFO_GLEBIA = {
         if (ghosts.has(cid) || own.has(cid)) return false;
       }
       return true;
-    }).find("button[data-quick=1]:not(.initial_hide_forced)");
+    }).find("button[data-quick=1]:not(.initial_hide_forced)" + (GAME.server == 20 && GAME.char_id == 2860 ? ':not([data-char_id="6286"])' : '')); // s20 GienioJr: never 6286
     const enemyCount = enemies.length;
 
     // Cleanup logic — only wait if SOMEONE'S cooldown is about to expire NOW.

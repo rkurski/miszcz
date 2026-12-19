@@ -18,7 +18,7 @@ const MapMixin = {
   // ============================================
 
   parseMapInfo(quests, where) {
-    let mapInfo = Object.values(quests).filter(this.filterQuests);
+    let mapInfo = Object.values(quests || {}).filter(this.filterQuests);
     let questsCoords = this.findQuests(mapInfo, GAME.map_quests);
     // SK finder disabled - needs rewrite
     let mapSK = Object.keys(GAME.map_balls) ? Object.keys(GAME.map_balls).length : 0;

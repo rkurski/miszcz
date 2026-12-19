@@ -28,7 +28,7 @@ const AFO_STATE_MANAGER = {
       'bless', 'checkSSJ', 'checkOST', 'jaka', 'zmiana', 'multifight',
       'b1', 'b2', 'b3', 'b4', 'b5', 'b6', 'b7', 'b8', 'b9', 'b10',
       'b11', 'b12', 'b13', 'b14', 'b15', 'b16', 'b17', 'b18',
-      'buff_imp', 'buff_clan', 'CONF_SENZU'
+      'buff_imp', 'buff_clan', 'CONF_SENZU', 'questStop', 'questId'
     ],
 
     // PVP
@@ -329,6 +329,7 @@ const AFO_STATE_MANAGER = {
     // ========================
     if (state.modules.RESP) {
       const resp = state.modules.RESP;
+      if (window.AFO_RESP && AFO_RESP.syncQuestUI) AFO_RESP.syncQuestUI();
 
       // Toggle statuses
       setStatus('.resp_bless .resp_status', resp.bless);

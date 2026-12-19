@@ -509,6 +509,14 @@ const AFO_Templates = {
             <span>👥 Multiwalka</span>
             <b class="resp_status green">On</b>
           </div>
+          <div class="afo-button resp_button resp_quest">
+            <span>🎯 Stop po zadaniu</span>
+            <b class="resp_status red">Off</b>
+          </div>
+          <div class="resp_quest_box" style="display:none; margin-bottom:6px;">
+            <select class="afo-select resp_quest_select"></select>
+            <div class="resp_quest_info" style="font-size:10px; text-align:center; padding:3px 0; color:#9ab;"></div>
+          </div>
           <div class="afo-button resp_button resp_ssj">
             <span>⚡ SSJ</span>
             <b class="resp_status green">On</b>

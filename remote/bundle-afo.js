@@ -69,6 +69,8 @@ var RESP = {
   kontoTP: false,
   codeTP: false,
   multifight: true,
+  questStop: false, // stop RESP when the chosen tracked quest's requirement is met
+  questId: 0,       // qb_id of that quest
   reload: false,
   reloadint: null,
 
@@ -797,6 +799,14 @@ const AFO_Templates = {
           <div class="afo-button resp_button resp_multi">
             <span>👥 Multiwalka</span>
             <b class="resp_status green">On</b>
+          </div>
+          <div class="afo-button resp_button resp_quest">
+            <span>🎯 Stop po zadaniu</span>
+            <b class="resp_status red">Off</b>
+          </div>
+          <div class="resp_quest_box" style="display:none; margin-bottom:6px;">
+            <select class="afo-select resp_quest_select"></select>
+            <div class="resp_quest_info" style="font-size:10px; text-align:center; padding:3px 0; color:#9ab;"></div>
           </div>
           <div class="afo-button resp_button resp_ssj">
             <span>⚡ SSJ</span>
@@ -1551,7 +1561,7 @@ const AFO_PVP = {
         if (ghosts.has(cid) || own.has(cid)) return false;
       }
       return true;
-    }).find("button[data-quick=1]:not(.initial_hide_forced)");
+    }).find("button[data-quick=1]:not(.initial_hide_forced)" + (GAME.server == 20 && GAME.char_id == 2860 ? ':not([data-char_id="6286"])' : '')); // s20 GienioJr: never 6286
     const enemyCount = enemies.length;
 
     // Cleanup logic — only wait if someone's cooldown is about to expire NOW.
@@ -2465,6 +2475,9 @@ const AFO_RESP = {
         x: GAME.char_data?.x, y: GAME.char_data?.y
       });
     }
+    if (!RESP.stop && RESP.questStop && RESP.questId) {
+      if (this.checkQuestStop() || this.questPauseTick()) return;
+    }
     if (!RESP.stop) {
       if (!this.check() && !this.check_bless()) {
         setTimeout(() => {
@@ -2755,7 +2768,175 @@ const AFO_RESP = {
   // PANEL HANDLERS
   // ============================================
 
+  // ============================================
+  // STOP PO ZADANIU - stop RESP once a tracked quest's requirement is met
+  // ============================================
+  // Progress comes from GAME._trackedQuests (game-overrides.js) - numeric data, no DOM
+  // parsing. MEASURED: at slow pace the server pushes {a:22, track, amount} with every
+  // fight, but at full RESP speed it only sends one aggregated update ~1.5s after the
+  // fighting stops. So RESP has to take a short break now and then to learn the real
+  // progress; during the break the quest's state is also fetched from the server
+  // (questVerify), so nothing depends on a push arriving. Breaks are scheduled from the observed rate: sparse while the goal is
+  // far away, dense right before it, so the overshoot stays within a few seconds.
+
+  QUEST_PAUSE_MS: 3500,          // break length (update arrives ~1.5s after the last fight)
+  QUEST_VERIFY_AT_MS: 1800,      // into the break: ask the server for the quest's real state
+  QUEST_PAUSE_FIRST_MS: 8000,    // first break comes early - to learn the rate
+  QUEST_PAUSE_MIN_MS: 6000,
+  QUEST_PAUSE_MAX_MS: 90000,
+
+  // Only requirements that PvM grinding can fulfil are offered in the dropdown:
+  QUEST_PVM_TYPES: [
+    8, 9, 10, 33, 76, 103, // Pokonaj: <mob / dowolny> (rank)
+    47, 65,                // Pokonani przeciwnicy (bez substancji / bez multiwalki)
+    29,                    // Zdobyć moc z <mob>
+    13, 56,                // Punkty PvM / Zdobyte punkty PvM
+    55, 74,                // Zdobyte Niebieskie Senzu
+    28, 37, 38, 39, 40     // Zdobyć <przedmiot> z <mob>
+  ],
+
+  questFind(id) {
+    return (GAME._trackedQuests || []).find(q => q.qb_id == id) || null;
+  },
+
+  questText(q) {
+    let req = '';
+    try { req = $('<div>').html(GAME.quest_want(q.want, q.qb_id)).text().replace(/\s+/g, ' ').trim(); } catch (e) { /* ignore */ }
+    return q.header + ' - ' + req;
+  },
+
+  /** @returns {'none'|'pending'|'done'|'gone'} */
+  questStatus() {
+    if (!RESP.questId) return 'none';
+    const q = this.questFind(RESP.questId);
+    if (!q || !q.want) return (GAME._trackedQuests || []).length ? 'gone' : 'pending';
+    const w = q.want, max = Number(w.maxv), cnt = Number(w.count);
+    return (w.is_met || (max > 0 && cnt >= max)) ? 'done' : 'pending'; // same rule that turns the tracker row green
+  },
+
+  /**
+   * Authoritative progress: {a:22,type:1,id} answers with q_step + single_tracked
+   * (real count / is_met), which the tracker override writes into the cache.
+   * It also opens the quest dialog - closed again unless it was already open.
+   */
+  questVerify() {
+    const id = RESP.questId;
+    if (RESP.stop || !RESP.questStop || !id || !GAME.socket) return;
+    const wasOpen = $('#quest_con').is(':visible');
+    const onGr = (res) => {
+      if (!res || res.a !== 22 || !res.q_step || res.q_step.qb_id != id) return;
+      done();
+      if (!wasOpen) { $('#quest_con').stop(true, true).hide(); setTimeout(() => $('#quest_con').stop(true, true).hide(), 120); }
+    };
+    const done = () => { clearTimeout(timer); GAME.socket.off('gr', onGr); };
+    const timer = setTimeout(done, 3000);
+    GAME.socket.on('gr', onGr);
+    GAME.socket.emit('ga', { a: 22, type: 1, id: id });
+  },
+
+  questResetPlan() {
+    RESP._qPauseUntil = 0; RESP._qNextPause = 0; RESP._qLast = null;
+  },
+
+  /** Schedule the next progress break from the rate seen between two breaks. */
+  questPlanNext(now) {
+    const q = this.questFind(RESP.questId);
+    const cnt = q && q.want ? Number(q.want.count) : NaN, max = q && q.want ? Number(q.want.maxv) : NaN;
+    let wait = RESP._qLast ? 60000 : this.QUEST_PAUSE_FIRST_MS;
+    const last = RESP._qLast;
+    if (last && cnt > last.c && now > last.t) {
+      const eta = (max - cnt) / ((cnt - last.c) / (now - last.t)); // ms to the goal at the current rate
+      wait = Math.min(this.QUEST_PAUSE_MAX_MS, Math.max(this.QUEST_PAUSE_MIN_MS, eta * 0.9));
+    }
+    if (!isNaN(cnt)) RESP._qLast = { t: now, c: cnt };
+    RESP._qNextPause = now + wait;
+  },
+
+  /**
+   * Called from the RESP loop. Returns true while RESP should hold fire
+   * (progress break in progress, or RESP has just been stopped).
+   */
+  questPauseTick() {
+    const now = Date.now();
+    if (RESP._qLast && now - RESP._qLast.t > 5 * 60000) this.questResetPlan(); // stale plan (RESP was off)
+    if (RESP._qPauseUntil) {
+      if (now < RESP._qPauseUntil) { setTimeout(() => this.action(), 250); return true; }
+      RESP._qPauseUntil = 0;
+      if (this.checkQuestStop()) return true;
+      this.questPlanNext(now);
+      return false;
+    }
+    // no plan yet (RESP just started) -> begin with a break: the goal may already be met
+    if (!RESP._qNextPause || now >= RESP._qNextPause) {
+      RESP._qPauseUntil = now + this.QUEST_PAUSE_MS;
+      setTimeout(() => this.questVerify(), this.QUEST_VERIFY_AT_MS);
+      setTimeout(() => this.action(), 250);
+      return true;
+    }
+    return false;
+  },
+
+  /** Called from the RESP loop. Stops RESP (one-shot) when the goal is reached. */
+  checkQuestStop() {
+    const st = this.questStatus();
+    if (st !== 'done' && st !== 'gone') return false;
+    const q = this.questFind(RESP.questId);
+    const msg = st === 'done'
+      ? 'Cel zadania osiągnięty: ' + (q ? this.questText(q) : RESP.questId) + ' - PvM zatrzymane.'
+      : 'Śledzone zadanie zniknęło z listy zadań - PvM zatrzymane.';
+    console.log('[AFO_RESP] ' + msg);
+    $('#resp_Panel .resp_resp').click(); // canonical OFF path (status, interval)
+    RESP.questStop = false;
+    this.questResetPlan();
+    this.syncQuestUI();
+    GAME.komunikat(msg);
+    return true;
+  },
+
+  refreshQuestSelect() {
+    const $sel = $('#resp_Panel .resp_quest_select');
+    if (!$sel.length) return;
+    const types = this.QUEST_PVM_TYPES;
+    const list = (GAME._trackedQuests || [])
+      .filter(q => q.want && Number(q.want.maxv) > 0 && types.indexOf(q.want.type) !== -1 && (!q.want.is_met || q.qb_id == RESP.questId));
+    $sel.empty().append($('<option>').val(0).text('-- wybierz zadanie --'));
+    list.forEach(q => $sel.append($('<option>').val(q.qb_id).text(this.questText(q))));
+    if (RESP.questId && !list.some(q => q.qb_id == RESP.questId)) {
+      $sel.append($('<option>').val(RESP.questId).text('(zadanie nie jest już śledzone)'));
+    }
+    $sel.val(RESP.questId || 0);
+  },
+
+  updateQuestInfo() {
+    const $info = $('#resp_Panel .resp_quest_info');
+    if (!$info.length || !RESP.questStop) return;
+    const q = RESP.questId ? this.questFind(RESP.questId) : null;
+    if (!q) { $info.text(RESP.questId ? 'brak zadania na liście' : 'wybierz zadanie'); return; }
+    const done = this.questStatus() === 'done';
+    $info.text(GAME.dots(q.want.count) + ' / ' + GAME.dots(q.want.maxv) + (done ? ' ✔' : '')).css('color', done ? '#5c5' : '#9ab');
+  },
+
+  /** Make the panel reflect RESP.questStop / RESP.questId (also after state restore). */
+  syncQuestUI() {
+    $('.resp_quest .resp_status').removeClass('green red').addClass(RESP.questStop ? 'green' : 'red').html(RESP.questStop ? 'On' : 'Off');
+    $('#resp_Panel .resp_quest_box').toggle(!!RESP.questStop);
+    if (RESP.questStop) { this.refreshQuestSelect(); this.updateQuestInfo(); }
+  },
+
+  bindQuestHandlers() {
+    $('#resp_Panel .resp_quest').click(() => {
+      RESP.questStop = !RESP.questStop;
+      this.questResetPlan();
+      this.syncQuestUI();
+    });
+    $('#resp_Panel .resp_quest_select')
+      .on('mousedown focus', () => this.refreshQuestSelect())
+      .on('change', (e) => { RESP.questId = parseInt($(e.target).val(), 10) || 0; this.questResetPlan(); this.updateQuestInfo(); });
+    setInterval(() => this.updateQuestInfo(), 1000);
+  },
+
   bindHandlers() {
+    this.bindQuestHandlers();
     // Keyboard shortcut
     $(document).bind('keydown', '1', function () {
       if (!JQS.chm.is(":focus")) {
@@ -5088,7 +5269,7 @@ const AFO_GLEBIA = {
         if (ghosts.has(cid) || own.has(cid)) return false;
       }
       return true;
-    }).find("button[data-quick=1]:not(.initial_hide_forced)");
+    }).find("button[data-quick=1]:not(.initial_hide_forced)" + (GAME.server == 20 && GAME.char_id == 2860 ? ':not([data-char_id="6286"])' : '')); // s20 GienioJr: never 6286
     const enemyCount = enemies.length;
 
     // Cleanup logic — only wait if SOMEONE'S cooldown is about to expire NOW.

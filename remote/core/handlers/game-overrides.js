@@ -203,12 +203,9 @@ function setupGameOverrides() {
     if (!w) return;
     var amount = parseInt(res.amount) || 0;
     var max = parseInt(w.maxv);
-    // Sanity: a single increment larger than max can't be legit — game caps to max.
-    // Likely a server glitch or a value meant for a different requirement type.
-    if (!isNaN(max) && amount > max) {
-      console.warn('[QuestTracker] suspicious res.amount=' + amount + ' for qid=' + res.track + ' (max=' + max + '), ignoring');
-      return;
-    }
+    // An increment larger than max IS legit: during fast PvM the server sends one
+    // aggregated update per pause (seen: +18 819 for a 500-point quest). Ignoring it
+    // left the tracker stuck on a stale value. Mirror the native handler: add, then cap.
     var cnt = (parseInt(w.count) || 0) + amount;
     if (!isNaN(max) && cnt >= max) {
       cnt = max;
