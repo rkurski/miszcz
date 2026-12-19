@@ -1042,7 +1042,7 @@ const AFO_STATE_MANAGER = {
       'bless', 'checkSSJ', 'checkOST', 'jaka', 'zmiana', 'multifight',
       'b1', 'b2', 'b3', 'b4', 'b5', 'b6', 'b7', 'b8', 'b9', 'b10',
       'b11', 'b12', 'b13', 'b14', 'b15', 'b16', 'b17', 'b18',
-      'buff_imp', 'buff_clan', 'CONF_SENZU'
+      'buff_imp', 'buff_clan', 'CONF_SENZU', 'questStop', 'questId'
     ],
 
     // PVP
@@ -1343,6 +1343,7 @@ const AFO_STATE_MANAGER = {
     // ========================
     if (state.modules.RESP) {
       const resp = state.modules.RESP;
+      if (window.AFO_RESP && AFO_RESP.syncQuestUI) AFO_RESP.syncQuestUI();
 
       // Toggle statuses
       setStatus('.resp_bless .resp_status', resp.bless);
@@ -7696,12 +7697,9 @@ function setupGameOverrides() {
     if (!w) return;
     var amount = parseInt(res.amount) || 0;
     var max = parseInt(w.maxv);
-    // Sanity: a single increment larger than max can't be legit — game caps to max.
-    // Likely a server glitch or a value meant for a different requirement type.
-    if (!isNaN(max) && amount > max) {
-      console.warn('[QuestTracker] suspicious res.amount=' + amount + ' for qid=' + res.track + ' (max=' + max + '), ignoring');
-      return;
-    }
+    // An increment larger than max IS legit: during fast PvM the server sends one
+    // aggregated update per pause (seen: +18 819 for a 500-point quest). Ignoring it
+    // left the tracker stuck on a stale value. Mirror the native handler: add, then cap.
     var cnt = (parseInt(w.count) || 0) + amount;
     if (!isNaN(max) && cnt >= max) {
       cnt = max;

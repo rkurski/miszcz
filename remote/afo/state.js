@@ -68,6 +68,8 @@ var RESP = {
   kontoTP: false,
   codeTP: false,
   multifight: true,
+  questStop: false, // stop RESP when the chosen tracked quest's requirement is met
+  questId: 0,       // qb_id of that quest
   reload: false,
   reloadint: null,
 
