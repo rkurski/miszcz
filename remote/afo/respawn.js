@@ -115,11 +115,23 @@ const AFO_RESP = {
         x: GAME.char_data?.x, y: GAME.char_data?.y
       });
     }
+    this.watchKumulacja();
+    if (!RESP.stop && RESP._kumFixing) { setTimeout(() => this.action(), 250); return; }
+    // Multi-fight mode: wait for the next slot first, so check() below sees fresh PA/SSJ state
+    if (!RESP.stop && RESP.multifight) {
+      const left = (RESP._lastCycle || 0) + this.cyclePeriod() - Date.now();
+      if (left > 0) { setTimeout(() => this.action(), left); return; }
+    }
     if (!RESP.stop && RESP.questStop && RESP.questId) {
       if (this.checkQuestStop() || this.questPauseTick()) return;
     }
     if (!RESP.stop) {
       if (!this.check() && !this.check_bless()) {
+        if (RESP.multifight) {
+          this.cycle();
+          this.action();
+          return;
+        }
         setTimeout(() => {
           if (this.MF() > 0) {
             this.fight();
@@ -136,6 +148,161 @@ const AFO_RESP = {
     } else if (RESP._actionCallCount <= 5) {
       console.warn('[AFO_RESP:action] silent exit — RESP.stop=true');
     }
+  },
+
+  // ============================================
+  // KUMULACJA GUARD - error 199 "Najpierw zaczekaj na przeliczenie kumulacji..."
+  // ============================================
+  // After a badly timed restart the server can refuse every fight with e:199 until the
+  // character changes location. Fix: use the Prywatna Planeta toggle (hotkey 2,
+  // {a:15,type:13}) twice - it leaves and comes back to the same field. Toggling again
+  // too early is refused with e:78 (~3.5s cooldown), hence the wait and the retries.
+  // RESP stays ON meanwhile (action() only holds fire), so turning it off cancels the fix.
+
+  KUM_MIN_ERRORS: 5,
+  KUM_MIN_MS: 4000,            // errors must last this long with no successful fight
+  KUM_HOP_WAIT_MS: 5000,
+  KUM_RETRY_GAP_MS: 60000,     // grows with every failed fix, up to 5 min
+
+  watchKumulacja() {
+    if (RESP._kumSocket === GAME.socket) return;
+    RESP._kumSocket = GAME.socket;
+    GAME.socket.on('gr', (res) => {
+      if (!res) return;
+      if (res.a === 7 && res.result) { RESP._kumErrors = 0; RESP._kumFixes = 0; return; }
+      if (parseInt(res.e) !== 199 && parseInt(res.me) !== 199) return;
+      if (RESP.stop || RESP._kumFixing) return;
+      const now = Date.now();
+      if (!RESP._kumErrors || now - RESP._kumLast > 10000) { RESP._kumErrors = 0; RESP._kumSince = now; }
+      RESP._kumErrors++;
+      RESP._kumLast = now;
+      if (RESP._kumErrors < this.KUM_MIN_ERRORS || now - RESP._kumSince < this.KUM_MIN_MS) return;
+      if (now < (RESP._kumNextFix || 0)) return;
+      this.fixKumulacja();
+    });
+  },
+
+  async fixKumulacja() {
+    const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+    const where = () => [GAME.char_data.loc, GAME.char_data.x, GAME.char_data.y].map(Number).join('_');
+    const loc = () => Number(GAME.char_data.loc);
+    // Toggle the planet until arrived() - retries cover the cooldown and lost requests
+    const hop = async (arrived) => {
+      for (let i = 0; i < 20 && !RESP.stop; i++) {
+        GAME.socket.emit('ga', { a: 15, type: 13 });
+        for (let t = 0; t < 15; t++) { await sleep(100); if (arrived()) return true; }
+      }
+      return false;
+    };
+
+    RESP._kumFixes = (RESP._kumFixes || 0) + 1;
+    RESP._kumNextFix = Date.now() + Math.min(300000, this.KUM_RETRY_GAP_MS * RESP._kumFixes);
+    if (!GAME.quick_opts || !GAME.quick_opts.private_planet) {
+      console.warn('[AFO_RESP] Kumulacja stuck (e:199), but there is no Prywatna Planeta to reset it');
+      return;
+    }
+
+    const home = where(), homeLoc = loc();
+    console.warn('[AFO_RESP] Kumulacja stuck (e:199) - resetting via Prywatna Planeta, field ' + home);
+    RESP._kumFixing = true;
+    try {
+      await sleep(500); // let in-flight fights settle
+      let back = false;
+      if (await hop(() => loc() !== homeLoc)) {
+        await sleep(this.KUM_HOP_WAIT_MS);
+        back = !RESP.stop && await hop(() => loc() === homeLoc);
+        await sleep(1500); // field data
+      }
+      kom_clear();
+      if (RESP.stop) return; // turned off by the user or another module
+      if (where() === home) {
+        RESP.loc = GAME.char_data.loc;
+        console.log('[AFO_RESP] Kumulacja reset done, resuming PvM');
+      } else {
+        $('#resp_Panel .resp_resp').click(); // never fight on a wrong field
+        console.warn('[AFO_RESP] Kumulacja reset: expected field ' + home + ', got ' + where() + ', back=' + back);
+        GAME.komunikat('Reset kumulacji: nie udało się wrócić na pole - PvM zatrzymane.');
+      }
+    } finally {
+      RESP._kumErrors = 0;
+      RESP._kumFixing = false;
+    }
+  },
+
+  // ============================================
+  // MULTI-FIGHT CYCLE (spawn + multi-fight in one shot)
+  // ============================================
+  // MEASURED server rules (s20, client 2.9.11). Rejections are silent (bare echo):
+  //  - spawn (a:444) after an accepted spawn: 500ms cooldown
+  //  - spawn or single fight (a:7) after a fight: ~100ms cooldown
+  //  - multi-fight (a:13) is never blocked, and even on an empty field it replaces
+  //    the 500ms spawn cooldown with the ~100ms one
+  // So every cycle sends a spawn immediately followed by a multi-fight. Going below
+  // ~100ms is much SLOWER: the spawn is rejected, but the multi-fight still restarts
+  // the cooldown, so every following spawn is rejected too.
+  // Rewards of multi-fights pile up on the server; the game collects them by itself
+  // 1.5s after the last fight (GAME.requestCumuRewards), so nothing to do here.
+
+  CYCLE_MIN_MS: 106,
+  CYCLE_START_MS: 108,
+  CYCLE_MAX_MS: 160,
+
+  cyclePeriod() {
+    return RESP._cycleMs || this.CYCLE_START_MS;
+  },
+
+  /** Adapt the period to network jitter: back off on a rejected spawn, creep back on success. */
+  watchSpawns() {
+    if (RESP._cycleSocket === GAME.socket) return;
+    RESP._cycleSocket = GAME.socket;
+    GAME.socket.on('gr', (res) => {
+      if (!res || RESP.stop || !RESP.multifight) return;
+      if (res.a === 444) RESP._cycleMs = Math.min(this.CYCLE_MAX_MS, this.cyclePeriod() + 3);
+      else if (res.a === 602) {
+        const p = this.cyclePeriod();
+        RESP._cycleMs = Math.max(this.CYCLE_MIN_MS, p - (p > this.CYCLE_START_MS ? 1 : 0.1));
+      }
+    });
+  },
+
+  /** True when a selected rank on the field still has to be beaten one by one (a:7). */
+  needsSingle() {
+    const ma = GAME.map_options.ma, mf = GAME.field_mf || [];
+    return (GAME.field_mobs || []).some((mob, i) => mob.ranks &&
+      ma.some((on, r) => on === 1 && mob.ranks[r] > 0 && mf[i] < r));
+  },
+
+  /** Index of the mob type with the most mobs that multi-fight can take. */
+  multiTarget() {
+    const ma = GAME.map_options.ma, mf = GAME.field_mf || [];
+    let best = 0, most = 0;
+    (GAME.field_mobs || []).forEach((mob, i) => {
+      let n = 0;
+      if (mob.ranks) ma.forEach((on, r) => { if (on === 1 && r <= mf[i]) n += parseInt(mob.ranks[r]) || 0; });
+      if (n > most) { most = n; best = i; }
+    });
+    return best;
+  },
+
+  cycle() {
+    RESP._lastCycle = Date.now();
+    if (!GAME.socket.connected) return; // socket.io would queue the emits and flush them all at once
+    this.watchSpawns();
+
+    if (RESP.reload) {
+      setTimeout(() => { GAME.maploaded = false; GAME.prepareMap(); }, 300);
+      RESP.reload = false;
+    }
+
+    // Never two single fights in a row: the spawn response is what refreshes field_mf
+    if (!RESP._lastSingle && this.needsSingle()) {
+      RESP._lastSingle = true;
+      GAME.socket.emit('ga', { a: 7, order: 2, quick: 1, fo: GAME.map_options.ma });
+      return;
+    }
+    RESP._lastSingle = false;
+    GAME.socket.emit('ga', { a: 444, max: GAME.spawner[0], ignore: GAME.spawner[1] });
+    GAME.socket.emit('ga', { a: 13, mob_num: this.multiTarget(), fo: GAME.map_options.ma });
   },
 
   fight() {

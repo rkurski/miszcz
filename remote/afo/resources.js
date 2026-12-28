@@ -332,7 +332,7 @@ const AFO_RES = {
       $(".bt_cool").html("");
       clearTimeout(RES.cdt);
     }
-    if (res.a === 3 && RESP.loc != GAME.char_data.loc) {
+    if (res.a === 3 && RESP.loc != GAME.char_data.loc && !RESP._kumFixing) {
       RESP.stop = true;
       $(".resp_resp .resp_status").removeClass("green").addClass("red").html("Off");
     }
